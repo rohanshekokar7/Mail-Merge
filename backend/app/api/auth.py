@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..models import User, UserRole
+from ..auth_utils import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    get_current_user,
+    resolve_user_sending_creds,
+)
+from ..gmail.auth import connection_ok
+from ..gmail.send import send_email
+
+logger = logging.getLogger("app")
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+class UserRegisterRequest(BaseModel):
+    email: EmailStr
+    name: str = Field(min_length=1)
+    password: str = Field(min_length=4)
+    sender_name: Optional[str] = None
+    smtp_password: Optional[str] = None
+
+
+class UserLoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    sender_name: Optional[str] = None
+    smtp_host: Optional[str] = None
+    smtp_port: Optional[int] = None
+    smtp_username: Optional[str] = None
+    smtp_password: Optional[str] = None
+    smtp_use_tls: Optional[bool] = None
+    new_password: Optional[str] = None
+
+
+class UserProfileResponse(BaseModel):
+    id: int
+    email: str
+    name: str
+    role: str
+    is_active: bool
+    sender_name: Optional[str] = None
+    smtp_host: Optional[str] = None
+    smtp_port: Optional[int] = None
+    smtp_username: Optional[str] = None
+    smtp_password_set: bool = False
+    created_at: str
+    last_login_at: Optional[str] = None
+
+
+def _serialize_user(user: User) -> dict:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "name": user.name,
+        "role": user.role.value if hasattr(user.role, "value") else str(user.role),
+        "is_active": user.is_active,
+        "sender_name": user.sender_name or user.name,
+        "smtp_host": user.smtp_host,
+        "smtp_port": user.smtp_port,
+        "smtp_username": user.smtp_username or user.email,
+        "smtp_password_set": bool(user.smtp_password),
+        "created_at": user.created_at.isoformat() if user.created_at else "",
+        "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
+    }
+
+
+@router.post("/register")
+def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)):
+    clean_email = payload.email.strip().lower()
+    existing = db.scalar(select(User).where(User.email == clean_email))
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An account with this email address already exists.",
+        )
+
+    # First registered user becomes admin if no users exist
+    is_first = db.scalar(select(User).limit(1)) is None
+    role = UserRole.admin if is_first else UserRole.user
+
+    h, s = hash_password(payload.password)
+    user = User(
+        email=clean_email,
+        name=payload.name.strip(),
+        hashed_password=h,
+        salt=s,
+        role=role,
+        is_active=True,
+        sender_name=payload.sender_name.strip() if payload.sender_name else payload.name.strip(),
+        smtp_username=clean_email,
+        smtp_password=payload.smtp_password.strip() if payload.smtp_password else None,
+        created_at=datetime.utcnow(),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(user)
+    return {
+        "token": token,
+        "user": _serialize_user(user),
+    }
+
+
+@router.post("/login")
+def login_user(payload: UserLoginRequest, db: Session = Depends(get_db)):
+    clean_email = payload.email.strip().lower()
+    user = db.scalar(select(User).where(User.email == clean_email))
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated. Please contact an administrator.",
+        )
+
+    if not verify_password(payload.password, user.hashed_password, user.salt):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    user.last_login_at = datetime.utcnow()
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(user)
+    return {
+        "token": token,
+        "user": _serialize_user(user),
+    }
+
+
+@router.get("/me")
+def get_my_profile(current_user: User = Depends(get_current_user)):
+    return _serialize_user(current_user)
+
+
+@router.patch("/me")
+def update_my_profile(
+    payload: UserUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if payload.name is not None:
+        current_user.name = payload.name.strip()
+    if payload.sender_name is not None:
+        current_user.sender_name = payload.sender_name.strip() or None
+    if payload.smtp_host is not None:
+        current_user.smtp_host = payload.smtp_host.strip() or None
+    if payload.smtp_port is not None:
+        current_user.smtp_port = payload.smtp_port or None
+    if payload.smtp_username is not None:
+        current_user.smtp_username = payload.smtp_username.strip() or None
+    if payload.smtp_password is not None and payload.smtp_password.strip() != "":
+        current_user.smtp_password = payload.smtp_password.strip()
+    if payload.smtp_use_tls is not None:
+        current_user.smtp_use_tls = payload.smtp_use_tls
+
+    if payload.new_password:
+        h, s = hash_password(payload.new_password)
+        current_user.hashed_password = h
+        current_user.salt = s
+
+    db.commit()
+    db.refresh(current_user)
+    return _serialize_user(current_user)
+
+
+@router.get("/email/status")
+def email_status(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    creds = resolve_user_sending_creds(db, current_user)
+    smtp_ok, imap_ok, error = connection_ok(db)
+    return {
+        "smtp_ok": smtp_ok,
+        "imap_ok": imap_ok,
+        "error": error,
+        "sender_email": creds["sender_email"],
+        "sender_name": creds["sender_name"],
+        "smtp_host": creds["smtp_host"],
+        "smtp_port": creds["smtp_port"],
+        "smtp_password_set": bool(creds.get("smtp_password")),
+    }
+
+
+@router.post("/email/test")
+def email_test(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    creds = resolve_user_sending_creds(db, current_user)
+    smtp_ok, imap_ok, error = connection_ok(db)
+    return {
+        "smtp_ok": smtp_ok,
+        "imap_ok": imap_ok,
+        "error": error,
+        "sender_email": creds["sender_email"],
+        "sender_name": creds["sender_name"],
+    }
+
+
+class SendTestRequest(BaseModel):
+    to: EmailStr
+
+
+@router.post("/email/send-test")
+def email_send_test(
+    body: SendTestRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    creds = resolve_user_sending_creds(db, current_user)
+    subject = "Mail Merge Verification - Smoke Test"
+    html = (
+        "<html><body>"
+        "<h2>Mail Merge Smoke Test</h2>"
+        "<p>This email confirms that your outgoing mail delivery is configured and functioning correctly.</p>"
+        f"<p>Sender: <b>{creds['sender_name']} &lt;{creds['sender_email']}&gt;</b></p>"
+        "</body></html>"
+    )
+    try:
+        msg_id, _ = send_email(body.to, subject, html, creds=creds)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"sent": True, "to": body.to, "message_id": msg_id, "sender_email": creds["sender_email"]}

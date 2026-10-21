@@ -1,0 +1,621 @@
+import React, { useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  getAdminStats,
+  listAdminUsers,
+  createAdminUser,
+  updateAdminUser,
+  deleteAdminUser,
+  listAllMailMerges,
+} from '../api';
+import type { AdminUserItem, AdminMailMergeAuditItem } from '../types';
+import { Link } from 'react-router-dom';
+
+export default function Admin() {
+  const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<'users' | 'merges'>('users');
+  const [search, setSearch] = useState('');
+
+  // Modals state
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [newEmail, setNewEmail] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newRole, setNewRole] = useState<'user' | 'admin'>('user');
+  const [newSenderName, setNewSenderName] = useState('');
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  // Password reset modal state
+  const [resetUser, setResetUser] = useState<AdminUserItem | null>(null);
+  const [resetPasswordVal, setResetPasswordVal] = useState('');
+
+  // Fetch stats, users, merges
+  const { data: stats, isLoading: statsLoading } = useQuery({
+    queryKey: ['admin-stats'],
+    queryFn: getAdminStats,
+  });
+
+  const { data: users = [], isLoading: usersLoading } = useQuery({
+    queryKey: ['admin-users'],
+    queryFn: listAdminUsers,
+  });
+
+  const { data: merges = [], isLoading: mergesLoading } = useQuery<AdminMailMergeAuditItem[]>({
+    queryKey: ['admin-merges'],
+    queryFn: () => listAllMailMerges(150),
+  });
+
+  // Mutations
+  const createMutation = useMutation({
+    mutationFn: createAdminUser,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+      setShowCreateModal(false);
+      setNewEmail('');
+      setNewName('');
+      setNewPassword('');
+      setNewSenderName('');
+      setModalError(null);
+    },
+    onError: (err: any) => {
+      const d = err?.response?.data?.detail;
+      setModalError(typeof d === 'string' ? d : 'Failed to create user.');
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: ({ userId, data }: { userId: number; data: any }) =>
+      updateAdminUser(userId, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+      setResetUser(null);
+      setResetPasswordVal('');
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: deleteAdminUser,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+    },
+  });
+
+  const handleCreateUser = (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
+    createMutation.mutate({
+      email: newEmail.trim(),
+      name: newName.trim(),
+      password: newPassword,
+      role: newRole,
+      sender_name: newSenderName.trim() || undefined,
+    });
+  };
+
+  const handleResetPassword = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetUser || !resetPasswordVal.trim()) return;
+    updateMutation.mutate({
+      userId: resetUser.id,
+      data: { reset_password: resetPasswordVal.trim() },
+    });
+  };
+
+  const filteredUsers = users.filter((u) => {
+    const term = search.toLowerCase();
+    return (
+      u.name.toLowerCase().includes(term) ||
+      u.email.toLowerCase().includes(term) ||
+      (u.sender_name && u.sender_name.toLowerCase().includes(term))
+    );
+  });
+
+  return (
+    <div className="space-y-8 max-w-7xl mx-auto pb-16">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider rounded bg-slate-900 text-white">
+              Admin Portal
+            </span>
+            <span className="text-xs text-slate-500 font-medium">Enterprise Management</span>
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+            System Administration
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            Manage authorized users, review registered sender identities, and inspect organization-wide mail merges.
+          </p>
+        </div>
+
+        <button
+          onClick={() => {
+            setShowCreateModal(true);
+            setModalError(null);
+          }}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md shadow-xs transition-colors"
+        >
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+          </svg>
+          <span>Provision New User</span>
+        </button>
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Registered Accounts
+          </div>
+          <div className="text-2xl font-bold text-slate-900 mt-2">
+            {statsLoading ? '...' : stats?.users.total ?? 0}
+          </div>
+          <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+            <span>{stats?.users.active ?? 0} active senders</span>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Total Mail Merges
+          </div>
+          <div className="text-2xl font-bold text-slate-900 mt-2">
+            {statsLoading ? '...' : stats?.merges.total_campaigns ?? 0}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            Across all organizational accounts
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Dispatched Emails
+          </div>
+          <div className="text-2xl font-bold text-slate-900 mt-2">
+            {statsLoading ? '...' : stats?.deliveries.sent ?? 0}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            {stats?.deliveries.pending ?? 0} queued / pending
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Delivery Success Rate
+          </div>
+          <div className="text-2xl font-bold text-slate-900 mt-2">
+            {statsLoading ? '...' : `${stats?.deliveries.delivery_rate ?? 100}%`}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            {stats?.deliveries.failed ?? 0} delivery failures
+          </div>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
+        <div className="flex border-b border-slate-200 px-6 pt-4 gap-6">
+          <button
+            onClick={() => setActiveTab('users')}
+            className={`pb-3 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'users'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-400 hover:text-slate-600'
+            }`}
+          >
+            <span>User Management & Senders</span>
+            <span className="px-1.5 py-0.2 rounded text-[11px] bg-slate-100 text-slate-600 font-mono">
+              {users.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('merges')}
+            className={`pb-3 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'merges'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-400 hover:text-slate-600'
+            }`}
+          >
+            <span>Organization Mail Merge Log</span>
+            <span className="px-1.5 py-0.2 rounded text-[11px] bg-slate-100 text-slate-600 font-mono">
+              {merges.length}
+            </span>
+          </button>
+        </div>
+
+        {/* Tab 1: Users */}
+        {activeTab === 'users' && (
+          <div className="p-6">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-4">
+              <div className="w-full sm:w-72">
+                <input
+                  type="text"
+                  placeholder="Filter by name, email, or sender..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                />
+              </div>
+              <div className="text-xs text-slate-500">
+                Registered emails below are strictly bound as the sender identity for their respective outbound emails.
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider font-semibold">
+                  <tr>
+                    <th className="py-3 px-4">User Details</th>
+                    <th className="py-3 px-4">Registered Sender Email</th>
+                    <th className="py-3 px-4">Role</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-center">Mail Merges</th>
+                    <th className="py-3 px-4">Joined</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {usersLoading ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        Loading directory...
+                      </td>
+                    </tr>
+                  ) : filteredUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        No registered users found matching "{search}".
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredUsers.map((u) => (
+                      <tr key={u.id} className="hover:bg-slate-50/50">
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900">{u.name}</div>
+                          {u.sender_name && (
+                            <div className="text-[11px] text-slate-400">
+                              Display: "{u.sender_name}"
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-700">
+                          {u.email}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider ${
+                              u.role === 'admin'
+                                ? 'bg-slate-900 text-white'
+                                : 'bg-slate-100 text-slate-700 border border-slate-200'
+                            }`}
+                          >
+                            {u.role}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                              u.is_active
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-rose-50 text-rose-700 border border-rose-200'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                u.is_active ? 'bg-emerald-500' : 'bg-rose-500'
+                              }`}
+                            ></span>
+                            {u.is_active ? 'Active' : 'Disabled'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-center font-semibold text-slate-700">
+                          {u.campaigns_count}
+                        </td>
+                        <td className="py-3 px-4 text-slate-500">
+                          {new Date(u.created_at).toLocaleDateString()}
+                        </td>
+                        <td className="py-3 px-4 text-right space-x-2">
+                          <button
+                            onClick={() =>
+                              updateMutation.mutate({
+                                userId: u.id,
+                                data: { is_active: !u.is_active },
+                              })
+                            }
+                            className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline"
+                          >
+                            {u.is_active ? 'Deactivate' : 'Activate'}
+                          </button>
+                          <button
+                            onClick={() =>
+                              updateMutation.mutate({
+                                userId: u.id,
+                                data: { role: u.role === 'admin' ? 'user' : 'admin' },
+                              })
+                            }
+                            className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline"
+                          >
+                            {u.role === 'admin' ? 'Demote' : 'Make Admin'}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setResetUser(u);
+                              setResetPasswordVal('');
+                            }}
+                            className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline"
+                          >
+                            Reset Password
+                          </button>
+                          {u.id !== 1 && (
+                            <button
+                              onClick={() => {
+                                if (
+                                  confirm(
+                                    `Are you sure you want to delete user ${u.email}? This action cannot be undone.`
+                                  )
+                                ) {
+                                  deleteMutation.mutate(u.id);
+                                }
+                              }}
+                              className="text-[11px] font-medium text-rose-600 hover:text-rose-800 underline"
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 2: Mail Merge Audit */}
+        {activeTab === 'merges' && (
+          <div className="p-6">
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider font-semibold">
+                  <tr>
+                    <th className="py-3 px-4">Mail Merge Title</th>
+                    <th className="py-3 px-4">Registered Owner</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-center">Total Recipients</th>
+                    <th className="py-3 px-4 text-center">Delivered</th>
+                    <th className="py-3 px-4 text-center">Pending</th>
+                    <th className="py-3 px-4 text-center">Failed</th>
+                    <th className="py-3 px-4">Initiated</th>
+                    <th className="py-3 px-4 text-right">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {mergesLoading ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
+                        Loading organization mail merges...
+                      </td>
+                    </tr>
+                  ) : merges.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
+                        No mail merges have been executed yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    merges.map((m) => (
+                      <tr key={m.campaign_id} className="hover:bg-slate-50/50">
+                        <td className="py-3 px-4 font-semibold text-slate-900">
+                          {m.campaign_name}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-800">
+                            {m.user_name || 'System / Default'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono">
+                            {m.user_email || 'Default System Relay'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-slate-100 text-slate-700 border border-slate-200">
+                            {m.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-center font-semibold text-slate-700">
+                          {m.total_recipients}
+                        </td>
+                        <td className="py-3 px-4 text-center font-medium text-emerald-700">
+                          {m.sent_count}
+                        </td>
+                        <td className="py-3 px-4 text-center font-medium text-amber-700">
+                          {m.pending_count}
+                        </td>
+                        <td className="py-3 px-4 text-center font-medium text-rose-700">
+                          {m.failed_count}
+                        </td>
+                        <td className="py-3 px-4 text-slate-500">
+                          {new Date(m.created_at).toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <Link
+                            to={`/campaigns/${m.campaign_id}`}
+                            className="text-[11px] font-semibold text-slate-900 hover:underline"
+                          >
+                            View Report →
+                          </Link>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Modal: Provision User */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-md w-full p-6 border border-slate-200">
+            <h3 className="text-base font-bold text-slate-900">
+              Provision New User Account
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Add a new registered user. Outgoing emails will be dispatched using their registered email identity.
+            </p>
+
+            {modalError && (
+              <div className="mt-3 p-2.5 rounded bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {modalError}
+              </div>
+            )}
+
+            <form onSubmit={handleCreateUser} className="space-y-3.5 mt-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="e.g. Eleanor Rigby"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                  Registered Email Address (Sender ID)
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  placeholder="eleanor@company.com"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                  Sender Display Name (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={newSenderName}
+                  onChange={(e) => setNewSenderName(e.target.value)}
+                  placeholder="e.g. Eleanor from Ops"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                  Temporary Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Minimum 4 characters"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                  System Role
+                </label>
+                <select
+                  value={newRole}
+                  onChange={(e) => setNewRole(e.target.value as 'user' | 'admin')}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                >
+                  <option value="user">Standard User (Mail Merge Access)</option>
+                  <option value="admin">Administrator (Full System Control)</option>
+                </select>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-md"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={createMutation.isPending}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md disabled:opacity-50"
+                >
+                  {createMutation.isPending ? 'Provisioning...' : 'Provision User'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Reset Password */}
+      {resetUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-sm w-full p-6 border border-slate-200">
+            <h3 className="text-base font-bold text-slate-900">
+              Reset Password
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Set a new password for <span className="font-semibold text-slate-800">{resetUser.email}</span>.
+            </p>
+
+            <form onSubmit={handleResetPassword} className="space-y-4 mt-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                  New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={resetPasswordVal}
+                  onChange={(e) => setResetPasswordVal(e.target.value)}
+                  placeholder="Minimum 4 characters"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setResetUser(null)}
+                  className="px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-md"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateMutation.isPending}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md disabled:opacity-50"
+                >
+                  {updateMutation.isPending ? 'Saving...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
