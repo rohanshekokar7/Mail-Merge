@@ -8,11 +8,15 @@ import {
   sendTestMailMerge,
   executeMailMerge,
   getMailMergeStatus,
+  verifyRecipients,
+  analyzeSpamRisk,
 } from '../api';
 import type {
   MailMergeRecipient,
   MailMergePreviewResponse,
   MailMergeStatusResponse,
+  VerifyRecipientsResponse,
+  SpamAnalysisResponse,
 } from '../types';
 import Spinner from '../components/Spinner';
 import { useAuth } from '../context/AuthContext';
@@ -72,13 +76,20 @@ export default function MailMerge() {
     loading: false,
   });
 
-  // Launch & Tracking State
   const [sendMode, setSendMode] = useState<'immediate' | 'queue'>('immediate');
   const [saveToCrm, setSaveToCrm] = useState(true);
   const [activeCampaignId, setActiveCampaignId] = useState<number | null>(null);
   const [liveStatus, setLiveStatus] = useState<MailMergeStatusResponse | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [executeError, setExecuteError] = useState<string | null>(null);
+
+  // Deliverability Pre-Flight & Anti-Spam State
+  const [deliverabilityReport, setDeliverabilityReport] = useState<VerifyRecipientsResponse | null>(null);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [filterInvalidAtSend, setFilterInvalidAtSend] = useState(true);
+  const [spamAnalysis, setSpamAnalysis] = useState<SpamAnalysisResponse | null>(null);
+  const [isSpamAnalyzing, setIsSpamAnalyzing] = useState(false);
+  const [showFlaggedDrawer, setShowFlaggedDrawer] = useState(false);
 
   // Fetch templates for quick load
   const { data: templates } = useQuery({
@@ -221,6 +232,102 @@ elena.rostova@cloudscale.io,Elena Rostova,CloudScale,Product Lead,Seattle`;
   };
 
   const totalRecipients = recipientSource === 'csv' ? parsedRows.length : selectedContactIds.size;
+
+  const runDeliverabilityCheck = async (recs?: MailMergeRecipient[]) => {
+    const listToCheck = recs || getRecipientsList();
+    if (!listToCheck || listToCheck.length === 0) return;
+    setIsVerifying(true);
+    try {
+      const res = await verifyRecipients(listToCheck);
+      setDeliverabilityReport(res);
+    } catch (err) {
+      console.error('Deliverability verification failed', err);
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
+  const applyAutoClean = () => {
+    if (!deliverabilityReport) return;
+    if (recipientSource === 'csv') {
+      const typoMap = new Map<string, string>();
+      for (const t of deliverabilityReport.typos) {
+        if (t.suggestion) {
+          typoMap.set(t.email.toLowerCase(), t.suggestion);
+        }
+      }
+      const deadSet = new Set(deliverabilityReport.undeliverable.map((u) => u.email.toLowerCase()));
+
+      const seen = new Set<string>();
+      const cleanedRows: ParsedCSVRow[] = [];
+
+      for (const row of parsedRows) {
+        let email = row.email.trim();
+        const lower = email.toLowerCase();
+        if (deadSet.has(lower)) {
+          continue;
+        }
+        if (typoMap.has(lower)) {
+          email = typoMap.get(lower)!;
+        }
+        if (seen.has(email.toLowerCase())) {
+          continue;
+        }
+        seen.add(email.toLowerCase());
+        cleanedRows.push({
+          ...row,
+          email,
+        });
+      }
+
+      setParsedRows(cleanedRows);
+      runDeliverabilityCheck(
+        cleanedRows.map((r) => ({
+          email: r.email,
+          name: r.name,
+          custom_fields: r.custom_fields,
+        }))
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (parsedRows.length > 0) {
+      runDeliverabilityCheck(
+        parsedRows.map((r) => ({
+          email: r.email,
+          name: r.name,
+          custom_fields: r.custom_fields,
+        }))
+      );
+      if (parsedRows.length > 15) {
+        setSendMode('queue');
+      }
+    } else {
+      setDeliverabilityReport(null);
+    }
+  }, [parsedRows.length]);
+
+  useEffect(() => {
+    if (!subjectTemplate && !bodyTemplate) return;
+    const timer = setTimeout(async () => {
+      setIsSpamAnalyzing(true);
+      try {
+        const res = await analyzeSpamRisk(subjectTemplate, bodyTemplate);
+        setSpamAnalysis(res);
+      } catch (err) {
+        console.error('Spam analysis failed', err);
+      } finally {
+        setIsSpamAnalyzing(false);
+      }
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [subjectTemplate, bodyTemplate]);
+
+  const insertOptOutFooter = () => {
+    const footer = '\n\n<p style="font-size:11px;color:#94a3b8;margin-top:24px;">To opt out of future emails, reply with {{ unsubscribe_keyword }}.</p>';
+    setBodyTemplate((prev) => prev + footer);
+  };
 
   const availableTags = React.useMemo(() => {
     const tags = new Set<string>(['name', 'email', 'unsubscribe_keyword']);
@@ -397,6 +504,7 @@ elena.rostova@cloudscale.io,Elena Rostova,CloudScale,Product Lead,Seattle`;
         recipients,
         save_contacts: saveToCrm,
         send_mode: sendMode,
+        filter_invalid: filterInvalidAtSend,
       });
 
       setActiveCampaignId(res.campaign_id);
@@ -626,6 +734,141 @@ elena.rostova@cloudscale.io,Elena Rostova,CloudScale,Product Lead,Seattle`;
                     </div>
                   </div>
 
+                  {/* Deliverability & Bounce Shield */}
+                  <div className="p-4 bg-white border border-slate-200 rounded-lg shadow-2xs space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                        <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                          Deliverability & Bounce Shield
+                        </h3>
+                        {isVerifying && (
+                          <span className="text-[11px] text-slate-400 flex items-center gap-1 font-medium">
+                            <Spinner size={12} /> Inspecting DNS MX records...
+                          </span>
+                        )}
+                      </div>
+
+                      {deliverabilityReport && (
+                        <span
+                          className={`px-2.5 py-0.5 rounded text-[11px] font-semibold uppercase tracking-wider ${
+                            deliverabilityReport.bounce_risk_pct === 0
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : deliverabilityReport.bounce_risk_pct < 5
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                              : 'bg-rose-50 text-rose-800 border border-rose-200'
+                          }`}
+                        >
+                          {deliverabilityReport.bounce_risk_pct === 0
+                            ? '0% Bounce Risk · Clean & Ready'
+                            : `Bounce Risk: ${deliverabilityReport.bounce_risk_pct}%`}
+                        </span>
+                      )}
+                    </div>
+
+                    {deliverabilityReport ? (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                          <div className="p-2.5 bg-emerald-50/50 border border-emerald-100 rounded-md">
+                            <div className="text-[10px] uppercase font-semibold text-emerald-800">Deliverable</div>
+                            <div className="text-base font-bold text-emerald-950 mt-0.5">
+                              {deliverabilityReport.deliverable_count}
+                            </div>
+                            <div className="text-[10px] text-emerald-600">Active MX confirmed</div>
+                          </div>
+
+                          <div className="p-2.5 bg-amber-50/50 border border-amber-100 rounded-md">
+                            <div className="text-[10px] uppercase font-semibold text-amber-800">Domain Typos</div>
+                            <div className="text-base font-bold text-amber-950 mt-0.5">
+                              {deliverabilityReport.typo_count}
+                            </div>
+                            <div className="text-[10px] text-amber-600">e.g. @gmai.com</div>
+                          </div>
+
+                          <div className="p-2.5 bg-rose-50/50 border border-rose-100 rounded-md">
+                            <div className="text-[10px] uppercase font-semibold text-rose-800">Dead / No MX</div>
+                            <div className="text-base font-bold text-rose-950 mt-0.5">
+                              {deliverabilityReport.undeliverable_count}
+                            </div>
+                            <div className="text-[10px] text-rose-600">Address Not Found / 550</div>
+                          </div>
+
+                          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-md">
+                            <div className="text-[10px] uppercase font-semibold text-slate-600">Duplicates</div>
+                            <div className="text-base font-bold text-slate-900 mt-0.5">
+                              {deliverabilityReport.duplicate_count}
+                            </div>
+                            <div className="text-[10px] text-slate-500">Repeated addresses</div>
+                          </div>
+                        </div>
+
+                        {(deliverabilityReport.typo_count > 0 ||
+                          deliverabilityReport.undeliverable_count > 0 ||
+                          deliverabilityReport.duplicate_count > 0) && (
+                          <div className="p-3 bg-slate-50 border border-slate-200 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                            <div className="text-slate-600 leading-normal">
+                              <strong>Protection Recommended:</strong> Flagged addresses cause 550 bounces and trigger spam filters. Auto-Clean fixes typos, drops dead domains, and guarantees 0% bounce rate.
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setShowFlaggedDrawer(!showFlaggedDrawer)}
+                                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50"
+                              >
+                                {showFlaggedDrawer ? 'Hide Issues' : 'Inspect Issues'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={applyAutoClean}
+                                className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded shadow-2xs"
+                              >
+                                Auto-Clean List (1-Click)
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {showFlaggedDrawer && (
+                          <div className="border border-slate-200 rounded-md p-3 bg-white space-y-2 text-xs">
+                            <div className="font-semibold text-slate-800">Flagged Recipient Details:</div>
+                            <div className="max-h-40 overflow-y-auto space-y-1 font-mono text-[11px]">
+                              {deliverabilityReport.typos.map((t, idx) => (
+                                <div key={idx} className="p-1.5 bg-amber-50 rounded border border-amber-200 text-amber-900 flex items-center justify-between">
+                                  <span>{t.email}</span>
+                                  <span className="font-sans text-[11px] font-semibold text-amber-800">Suggestion: {t.suggestion}</span>
+                                </div>
+                              ))}
+                              {deliverabilityReport.undeliverable.map((u, idx) => (
+                                <div key={idx} className="p-1.5 bg-rose-50 rounded border border-rose-200 text-rose-900 flex items-center justify-between">
+                                  <span>{u.email}</span>
+                                  <span className="font-sans text-[11px] text-rose-700">{u.reason}</span>
+                                </div>
+                              ))}
+                              {deliverabilityReport.duplicates.map((d, idx) => (
+                                <div key={idx} className="p-1.5 bg-slate-100 rounded border border-slate-200 text-slate-700 flex items-center justify-between">
+                                  <span>{d.email}</span>
+                                  <span className="font-sans text-[11px] text-slate-500">Duplicate row</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                        <span>Inspect DNS MX records to eliminate "Address Not Found" bounces before sending.</span>
+                        <button
+                          type="button"
+                          disabled={isVerifying}
+                          onClick={() => runDeliverabilityCheck()}
+                          className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200"
+                        >
+                          {isVerifying ? 'Inspecting MX...' : 'Run Deliverability Check'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   {/* Table preview */}
                   <div className="mt-2 overflow-x-auto border border-slate-200 rounded-md bg-white">
                     <table className="min-w-full divide-y divide-slate-200 text-xs">
@@ -828,6 +1071,52 @@ elena.rostova@cloudscale.io,Elena Rostova,CloudScale,Product Lead,Seattle`;
                 <option value="plaintext">Plain Text</option>
               </select>
             </div>
+          </div>
+
+          {/* Live Spam Trigger & Content Shield */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-800">Spam Filter Diagnostic:</span>
+                {isSpamAnalyzing ? (
+                  <span className="text-[11px] text-slate-400">Analyzing content...</span>
+                ) : spamAnalysis ? (
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider ${
+                      spamAnalysis.risk_level === 'low'
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : spamAnalysis.risk_level === 'medium'
+                        ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                        : 'bg-rose-100 text-rose-800 border border-rose-300'
+                    }`}
+                  >
+                    {spamAnalysis.risk_level === 'low'
+                      ? `Low Spam Risk (${spamAnalysis.spam_score}/100)`
+                      : spamAnalysis.risk_level === 'medium'
+                      ? `Medium Spam Risk (${spamAnalysis.spam_score}/100)`
+                      : `High Spam Risk (${spamAnalysis.spam_score}/100)`}
+                  </span>
+                ) : null}
+              </div>
+
+              {spamAnalysis && !spamAnalysis.has_unsubscribe && (
+                <button
+                  type="button"
+                  onClick={insertOptOutFooter}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white hover:bg-slate-100 rounded border border-slate-300 shadow-2xs"
+                >
+                  + Insert Unsubscribe Footer
+                </button>
+              )}
+            </div>
+
+            {spamAnalysis && spamAnalysis.warnings.length > 0 && (
+              <ul className="list-disc list-inside text-[11px] text-slate-600 space-y-0.5 pt-1 border-t border-slate-200">
+                {spamAnalysis.warnings.map((w, idx) => (
+                  <li key={idx} className="leading-normal">{w}</li>
+                ))}
+              </ul>
+            )}
           </div>
 
           {/* Merge Fields Insertion Bar */}
@@ -1219,7 +1508,30 @@ elena.rostova@cloudscale.io,Elena Rostova,CloudScale,Product Lead,Seattle`;
                   </label>
                 </div>
 
-                <div className="pt-1">
+                {sendMode === 'immediate' && totalRecipients > 20 && (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 flex items-start gap-2.5">
+                    <svg className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+                    </svg>
+                    <div>
+                      <strong>Anti-Spam Velocity Advisory:</strong> You have {totalRecipients} recipients. Blasting bulk emails instantaneously risks triggering recipient spam heuristics (Google Workspace, Microsoft 365, Yahoo). We recommend <strong>Scheduled Queue</strong> to space sends out with human jitter.
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-1 space-y-2">
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={filterInvalidAtSend}
+                      onChange={(e) => setFilterInvalidAtSend(e.target.checked)}
+                      className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                    />
+                    <span>
+                      <strong>Deliverability Guard:</strong> Automatically verify MX records and skip dead/undeliverable domains (Prevents 550 bounces)
+                    </span>
+                  </label>
+
                   <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"

@@ -236,6 +236,7 @@ export interface MailMergeExecuteRequest {
   recipients: MailMergeRecipient[];
   save_contacts?: boolean;
   send_mode?: 'immediate' | 'queue';
+  filter_invalid?: boolean;
 }
 
 export interface MailMergeExecuteResponse {
@@ -246,6 +247,36 @@ export interface MailMergeExecuteResponse {
   scheduled_sends: number;
   skipped: number;
   send_mode: 'immediate' | 'queue';
+}
+
+export interface RecipientVerificationItem {
+  email: string;
+  normalized_email: string;
+  name?: string | null;
+  custom_fields?: Record<string, unknown>;
+  status: 'deliverable' | 'typo_detected' | 'undeliverable';
+  reason: string;
+  suggestion?: string | null;
+}
+
+export interface VerifyRecipientsResponse {
+  total_processed: number;
+  deliverable_count: number;
+  typo_count: number;
+  undeliverable_count: number;
+  duplicate_count: number;
+  bounce_risk_pct: number;
+  deliverable: RecipientVerificationItem[];
+  typos: RecipientVerificationItem[];
+  undeliverable: RecipientVerificationItem[];
+  duplicates: { email: string; name?: string | null; reason: string }[];
+}
+
+export interface SpamAnalysisResponse {
+  spam_score: number;
+  risk_level: 'low' | 'medium' | 'high';
+  warnings: string[];
+  has_unsubscribe: boolean;
 }
 
 export interface MailMergeStatusItem {

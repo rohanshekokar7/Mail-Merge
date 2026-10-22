@@ -57,6 +57,12 @@ def send_email(
     msg["From"] = formataddr((creds["sender_name"], sender_email))
     msg["Subject"] = subject
     msg["Message-ID"] = msg_id
+
+    # Compliance headers for Google & Yahoo 2024 deliverability guidelines
+    msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=unsubscribe>"
+    msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    msg["X-Mailer"] = "MailMerge Enterprise Suite"
+
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = references or in_reply_to
@@ -69,6 +75,13 @@ def send_email(
             smtp.ehlo()
         smtp.login(creds["smtp_username"], creds["smtp_password"])
         smtp.sendmail(sender_email, [to_email], msg.as_string())
+    except smtplib.SMTPRecipientsRefused as e:
+        # Recipient address rejected (e.g. 550 User unknown, mailbox not found)
+        raise RuntimeError(f"Address not found / rejected by recipient mail server: {e}")
+    except smtplib.SMTPSenderRefused as e:
+        raise RuntimeError(f"Sender address rejected by mail server: {e}")
+    except smtplib.SMTPDataError as e:
+        raise RuntimeError(f"Mail delivery data rejected (possible spam filter trigger): {e}")
     finally:
         try:
             smtp.quit()

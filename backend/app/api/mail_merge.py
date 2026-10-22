@@ -24,6 +24,7 @@ from ..gmail.send import send_email
 from ..campaigns.scheduler import blast_pending_sends, send_one_now
 from ..campaigns.enroll import _jittered_send_at
 from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
+from ..deliverability import verify_recipients_list, analyze_spam_risk, verify_single_email
 
 logger = logging.getLogger("app")
 
@@ -122,6 +123,42 @@ def preview_mail_merge(payload: MailMergePreviewRequest):
         )
 
 
+class VerifyRecipientsPayload(BaseModel):
+    recipients: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@router.post("/verify-recipients")
+def verify_recipients_endpoint(payload: VerifyRecipientsPayload):
+    """Pre-flight verification for bulk recipients.
+    Detects syntax flaws, dead domains without MX records, common typos, and duplicates.
+    """
+    if not payload.recipients:
+        return {
+            "total_processed": 0,
+            "deliverable_count": 0,
+            "typo_count": 0,
+            "undeliverable_count": 0,
+            "duplicate_count": 0,
+            "bounce_risk_pct": 0,
+            "deliverable": [],
+            "typos": [],
+            "undeliverable": [],
+            "duplicates": [],
+        }
+    return verify_recipients_list(payload.recipients)
+
+
+class AnalyzeSpamPayload(BaseModel):
+    subject: str = ""
+    body: str = ""
+
+
+@router.post("/analyze-spam")
+def analyze_spam_endpoint(payload: AnalyzeSpamPayload):
+    """Analyze subject and body for spam keywords, all-caps, and missing unsubscribe headers."""
+    return analyze_spam_risk(payload.subject, payload.body)
+
+
 class MailMergeTestRequest(BaseModel):
     test_email: str
     subject_template: str
@@ -185,6 +222,7 @@ class MailMergeExecuteRequest(BaseModel):
     recipients: list[RecipientItem]
     save_contacts: bool = True
     send_mode: str = "immediate"  # "immediate" or "queue"
+    filter_invalid: bool = True  # Safeguard against hard bounces and non-existent domains
 
 
 @router.post("/execute")
@@ -242,6 +280,16 @@ def execute_mail_merge(
         if not clean_email or "@" not in clean_email:
             skipped_count += 1
             continue
+
+        if payload.filter_invalid:
+            ver = verify_single_email(clean_email)
+            if not ver["is_valid"]:
+                logger.info(
+                    "Deliverability safeguard: skipped invalid/undeliverable email %s: %s",
+                    clean_email, ver["reason"]
+                )
+                skipped_count += 1
+                continue
 
         # Find or create contact
         contact = db.scalar(select(Contact).where(Contact.email == clean_email))

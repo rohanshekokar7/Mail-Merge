@@ -24,6 +24,8 @@ import type {
   AdminStats,
   AdminUserItem,
   AdminMailMergeAuditItem,
+  VerifyRecipientsResponse,
+  SpamAnalysisResponse,
 } from './types';
 
 // Empty baseURL = same-origin relative paths. In dev, Vite's /api + /t
@@ -338,6 +340,17 @@ export const executeMailMerge = (payload: MailMergeExecuteRequest) =>
 export const getMailMergeStatus = (campaignId: number) =>
   http
     .get<MailMergeStatusResponse>(`/api/mail-merge/${campaignId}/status`)
+    .then((r) => r.data);
+
+// Deliverability & Verification
+export const verifyRecipients = (recipients: Array<{ email: string; name?: string | null; custom_fields?: Record<string, unknown> }>) =>
+  http
+    .post<VerifyRecipientsResponse>('/api/mail-merge/verify-recipients', { recipients })
+    .then((r) => r.data);
+
+export const analyzeSpamRisk = (subject: string, body: string) =>
+  http
+    .post<SpamAnalysisResponse>('/api/mail-merge/analyze-spam', { subject, body })
     .then((r) => r.data);
 
 // Authentication Portal
