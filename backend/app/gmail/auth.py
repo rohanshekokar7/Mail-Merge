@@ -9,13 +9,16 @@ from sqlalchemy.orm import Session
 from ..settings_store import resolve_email_creds
 
 
-def connection_ok(db: Optional[Session] = None) -> tuple[bool, bool, str | None]:
+def connection_ok(
+    db: Optional[Session] = None,
+    creds: Optional[dict] = None,
+) -> tuple[bool, bool, str | None]:
     """Probe SMTP + IMAP login. Returns (smtp_ok, imap_ok, error_msg).
 
     Credentials are read fresh from the DB (with env fallback) on each call so
     edits in the UI take effect immediately.
     """
-    creds = resolve_email_creds(db)
+    creds = creds or resolve_email_creds(db)
     errors: list[str] = []
 
     smtp_ok = False

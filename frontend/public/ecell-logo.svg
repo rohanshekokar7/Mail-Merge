@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="100%" height="100%" fill="none">
+  <defs>
+    <linearGradient id="ecell-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="50%" stop-color="#1e293b" />
+      <stop offset="100%" stop-color="#090d16" />
+    </linearGradient>
+    <linearGradient id="ecell-accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#4f46e5" />
+    </linearGradient>
+    <linearGradient id="ecell-gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+    <filter id="ecell-glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="3" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <!-- Background container -->
+  <rect width="160" height="160" rx="36" fill="url(#ecell-bg)" stroke="#334155" stroke-width="2.5" />
+
+  <!-- Outer Orbit Rings (Cell / Ecosystem) -->
+  <circle cx="80" cy="80" r="58" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="4 6" opacity="0.35" />
+  <circle cx="80" cy="80" r="48" stroke="#60a5fa" stroke-width="1.2" stroke-dasharray="2 4" opacity="0.4" />
+
+  <!-- Orbit Nodes -->
+  <circle cx="122" cy="52" r="3.5" fill="#38bdf8" filter="url(#ecell-glow)" />
+  <circle cx="38" cy="108" r="3" fill="#fbbf24" filter="url(#ecell-glow)" />
+  <circle cx="118" cy="112" r="2.5" fill="#818cf8" />
+
+  <!-- Stylized Geometric "E" -->
+  <!-- Top bar of E -->
+  <path d="M 44 46 L 112 46 C 115 46 117 48.5 116 51.5 L 114 56 C 113.5 57.5 112 58.5 110.5 58.5 L 63 58.5 L 63 73 L 102 73 C 104.5 73 106.5 75 106 77.5 L 104.5 82 C 104 83.5 102.5 84.5 101 84.5 L 63 84.5 L 63 101.5 L 112 101.5 C 114 101.5 115.5 103 115 105 L 113.5 110 C 113 112 111 114 109 114 L 44 114 C 40 114 38 111 38 107 L 38 53 C 38 49 40 46 44 46 Z" 
+        fill="url(#ecell-accent)" />
+
+  <!-- Startup Rocket / Spark Incline in Center -->
+  <path d="M 92 68 L 126 34 L 116 34 L 126 34 L 126 44 L 92 68 Z" fill="url(#ecell-gold)" filter="url(#ecell-glow)" />
+  <polygon points="126,34 114,37 123,46" fill="#fbbf24" />
+
+  <!-- Core Light/Energy Point -->
+  <circle cx="50" cy="52" r="2.5" fill="#ffffff" />
+</svg>

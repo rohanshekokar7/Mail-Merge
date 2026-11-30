@@ -57,3 +57,7 @@ Thumbs.db
 # Logs
 *.log
 logs/
+
+# Large video files (>100MB GitHub limit)
+login background.mp4
+frontend/public/login-background.mp4

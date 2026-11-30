@@ -136,14 +136,14 @@ def resolve_user_sending_creds(db: Session, user: Optional[User]) -> dict:
     if not user:
         return sys_creds
 
-    # Lock sender email to the user's registered email
+    # Lock sender & receiver (SMTP/IMAP) emails to the logged-in user's registered email
     sender_email = user.email.strip().lower()
     sender_name = user.sender_name.strip() if user.sender_name else user.name
 
     # SMTP connection credentials (per-user override, or fallback to system configuration)
     smtp_host = user.smtp_host or sys_creds.get("smtp_host") or settings.SMTP_HOST
     smtp_port = user.smtp_port or sys_creds.get("smtp_port") or settings.SMTP_PORT
-    smtp_username = user.smtp_username or user.email
+    smtp_username = sender_email
     smtp_password = user.smtp_password or sys_creds.get("smtp_password") or settings.SMTP_PASSWORD
     smtp_use_tls = user.smtp_use_tls if user.smtp_use_tls is not None else sys_creds.get("smtp_use_tls", True)
 

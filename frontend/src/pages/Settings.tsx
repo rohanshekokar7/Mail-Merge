@@ -6,8 +6,11 @@ import {
   putSettings,
   sendTestEmail,
   testEmailConnection,
+  updateMyProfile,
 } from '../api';
+import { useAuth } from '../context/AuthContext';
 import Spinner from '../components/Spinner';
+import SignatureEditor from '../components/SignatureEditor';
 import type { EmailStatus, Settings as SettingsType } from '../types';
 
 const APP_SETTING_FIELDS: {
@@ -107,6 +110,20 @@ const ALL_CRED_KEYS = [
   ...FROM_FIELDS.map((f) => f.key),
 ];
 
+interface EmailSignature {
+  id: string;
+  name: string;
+  content: string;
+}
+
+const DEFAULT_SIGNATURES: EmailSignature[] = [
+  {
+    id: 'ecell-default',
+    name: 'E-Cell IIT Kharagpur',
+    content: `<p style="margin:0;font-weight:600;color:#0f172a;">Entrepreneurship Cell, IIT Kharagpur</p><p style="margin:2px 0 0;font-size:12px;color:#475569;">Indian Institute of Technology Kharagpur</p>`,
+  },
+];
+
 function StatusPill({ ok }: { ok: boolean }) {
   const cls = ok
     ? 'bg-emerald-100 text-emerald-700'
@@ -119,6 +136,7 @@ function StatusPill({ ok }: { ok: boolean }) {
 }
 
 export default function Settings() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery({
     queryKey: ['settings'],
@@ -146,6 +164,105 @@ export default function Settings() {
     kind: 'ok' | 'err';
     text: string;
   } | null>(null);
+
+  // Gmail-Style Signatures State (shared with MailMerge composer via localStorage)
+  const [signatures, setSignatures] = useState<EmailSignature[]>(() => {
+    try {
+      const saved = localStorage.getItem('mailmerge_signatures');
+      return saved ? JSON.parse(saved) : DEFAULT_SIGNATURES;
+    } catch {
+      return DEFAULT_SIGNATURES;
+    }
+  });
+  const [defaultSigId, setDefaultSigId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('mailmerge_default_signature_id') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [selectedSigId, setSelectedSigId] = useState<string | null>(() => signatures[0]?.id ?? null);
+  const [sigName, setSigName] = useState<string>(() => signatures[0]?.name ?? '');
+  const [sigHtml, setSigHtml] = useState<string>(() => signatures[0]?.content ?? '');
+  const [sigSavedNotice, setSigSavedNotice] = useState<string | null>(null);
+
+  const persistSignatures = (next: EmailSignature[]) => {
+    setSignatures(next);
+    try {
+      localStorage.setItem('mailmerge_signatures', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleSelectSig = (sig: EmailSignature) => {
+    setSelectedSigId(sig.id);
+    setSigName(sig.name);
+    setSigHtml(sig.content);
+    setSigSavedNotice(null);
+  };
+
+  const handleCreateNewSig = () => {
+    const newSig: EmailSignature = {
+      id: `sig-${Date.now()}`,
+      name: `Signature ${signatures.length + 1}`,
+      content: `<p style="margin:2px 0;color:#334155;">Regards,</p>`,
+    };
+    const next = [...signatures, newSig];
+    persistSignatures(next);
+    handleSelectSig(newSig);
+  };
+
+  const handleSaveSig = () => {
+    if (!sigHtml.trim()) {
+      setSigSavedNotice('Please add signature content before saving.');
+      return;
+    }
+    const name = sigName.trim() || 'My Signature';
+    if (selectedSigId) {
+      const next = signatures.map((s) =>
+        s.id === selectedSigId ? { ...s, name, content: sigHtml } : s
+      );
+      persistSignatures(next);
+    } else {
+      const newSig: EmailSignature = { id: `sig-${Date.now()}`, name, content: sigHtml };
+      persistSignatures([...signatures, newSig]);
+      setSelectedSigId(newSig.id);
+    }
+    setSigSavedNotice('Signature saved.');
+    setTimeout(() => setSigSavedNotice(null), 3000);
+  };
+
+  const handleDeleteSig = (id: string) => {
+    const next = signatures.filter((s) => s.id !== id);
+    persistSignatures(next);
+    if (defaultSigId === id) {
+      setDefaultSigId('');
+      localStorage.removeItem('mailmerge_default_signature_id');
+    }
+    if (selectedSigId === id) {
+      if (next[0]) {
+        handleSelectSig(next[0]);
+      } else {
+        setSelectedSigId(null);
+        setSigName('');
+        setSigHtml('');
+      }
+    }
+  };
+
+  const handleDefaultSigChange = (id: string) => {
+    setDefaultSigId(id);
+    try {
+      if (id) {
+        localStorage.setItem('mailmerge_default_signature_id', id);
+      } else {
+        localStorage.removeItem('mailmerge_default_signature_id');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (settings) {
@@ -195,7 +312,7 @@ export default function Settings() {
   });
 
   const saveCreds = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const payload: Record<string, unknown> = {};
       const numberKeys = new Set(['smtp_port', 'imap_port']);
       for (const key of ALL_CRED_KEYS) {
@@ -209,8 +326,27 @@ export default function Settings() {
           payload[key] = raw;
         }
       }
+      if (user?.email) {
+        payload.smtp_username = user.email;
+        payload.imap_username = user.email;
+        payload.sender_email = user.email;
+      }
       payload.smtp_use_tls = useTls;
-      return putSettings(payload);
+      await putSettings(payload);
+
+      if (user?.email) {
+        const profilePayload: Parameters<typeof updateMyProfile>[0] = {
+          smtp_username: user.email,
+          smtp_use_tls: useTls,
+        };
+        if (values.smtp_host) profilePayload.smtp_host = values.smtp_host;
+        if (values.smtp_port) profilePayload.smtp_port = Number(values.smtp_port);
+        if (values.sender_name) profilePayload.sender_name = values.sender_name;
+        if (values.smtp_password && values.smtp_password !== '********') {
+          profilePayload.smtp_password = values.smtp_password;
+        }
+        await updateMyProfile(profilePayload);
+      }
     },
     onSuccess: () => {
       setCredSavedMsg('Saved');
@@ -285,6 +421,9 @@ export default function Settings() {
 
   const renderField = (f: CredField) => {
     const isPassword = f.type === 'password';
+    const isLockedToLogin =
+      Boolean(user?.email) &&
+      (f.key === 'smtp_username' || f.key === 'imap_username' || f.key === 'sender_email');
     const setKey = f.key === 'smtp_password'
       ? settings?.smtp_password_set
       : f.key === 'imap_password'
@@ -299,25 +438,143 @@ export default function Settings() {
       <div key={f.key}>
         <label className="block text-sm font-medium text-gray-700 mb-1">
           {f.label}
+          {isLockedToLogin && (
+            <span className="ml-1.5 text-[11px] font-normal text-gray-400">
+              (locked to login email)
+            </span>
+          )}
         </label>
         <input
           type={f.type || 'text'}
-          value={values[f.key] ?? ''}
-          onChange={(e) =>
-            setValues((prev) => ({ ...prev, [f.key]: e.target.value }))
-          }
+          value={isLockedToLogin ? user?.email || '' : values[f.key] ?? ''}
+          readOnly={isLockedToLogin}
+          onChange={(e) => {
+            if (isLockedToLogin) return;
+            setValues((prev) => ({ ...prev, [f.key]: e.target.value }));
+          }}
           placeholder={placeholder}
-          className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+          className={`w-full px-3 py-2 border border-gray-300 rounded-md text-sm ${
+            isLockedToLogin ? 'bg-gray-50 text-gray-600 cursor-not-allowed' : ''
+          }`}
         />
       </div>
     );
   };
 
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="space-y-6 max-w-3xl mx-auto">
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">Settings</h1>
         <p className="text-sm text-gray-500 mt-1">Configure the app</p>
+      </div>
+
+      {/* Gmail-Style Signature Settings */}
+      <div className="bg-white border border-gray-200 rounded-lg p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-gray-900">Signature</h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Appended at the end of all outgoing messages (same as Gmail).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleCreateNewSig}
+            className="px-3 py-1.5 text-xs font-semibold text-[#0b57d0] bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200 transition-colors cursor-pointer"
+          >
+            + Create new
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+          {/* Left: Signature List */}
+          <div className="border border-gray-200 rounded-md divide-y divide-gray-100 bg-gray-50/50 self-start">
+            {signatures.length === 0 ? (
+              <div className="p-4 text-xs text-gray-500 text-center">No signatures yet</div>
+            ) : (
+              signatures.map((sig) => (
+                <div
+                  key={sig.id}
+                  onClick={() => handleSelectSig(sig)}
+                  className={`flex items-center justify-between px-3 py-2.5 text-xs cursor-pointer transition-colors ${
+                    selectedSigId === sig.id
+                      ? 'bg-blue-50/80 text-[#0b57d0] font-semibold'
+                      : 'text-gray-700 hover:bg-gray-100'
+                  }`}
+                >
+                  <span className="truncate">{sig.name}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteSig(sig.id);
+                    }}
+                    className="text-gray-400 hover:text-rose-600 p-0.5 rounded cursor-pointer"
+                    title="Delete signature"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                    </svg>
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Right: Signature Editor */}
+          <div className="md:col-span-2 space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-gray-700 mb-1">
+                Signature name
+              </label>
+              <input
+                type="text"
+                value={sigName}
+                onChange={(e) => setSigName(e.target.value)}
+                placeholder="e.g. E-Cell Official"
+                className="w-full px-3 py-1.5 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-1 focus:ring-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-gray-700 mb-1">
+                Signature content (supports text, links &amp; images)
+              </label>
+              <SignatureEditor value={sigHtml} onChange={setSigHtml} />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-2 text-xs">
+                <label className="text-gray-600 font-medium">For new emails use:</label>
+                <select
+                  value={defaultSigId}
+                  onChange={(e) => handleDefaultSigChange(e.target.value)}
+                  className="px-2.5 py-1 border border-gray-300 rounded-md text-xs bg-white focus:outline-none"
+                >
+                  <option value="">No signature</option>
+                  {signatures.map((sig) => (
+                    <option key={sig.id} value={sig.id}>
+                      {sig.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {sigSavedNotice && (
+                  <span className="text-xs text-emerald-600 font-medium">{sigSavedNotice}</span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveSig}
+                  className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-md cursor-pointer"
+                >
+                  Save Signature
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="bg-white border border-gray-200 rounded-lg p-5">
@@ -334,9 +591,9 @@ export default function Settings() {
                 <StatusPill ok={emailStatus.imap_ok} />
               </div>
               <div className="flex items-center justify-between px-4 py-2 text-sm">
-                <span className="text-gray-700">Sending as</span>
+                <span className="text-gray-700">Sending &amp; receiving as</span>
                 <span className="text-gray-900 font-medium">
-                  {emailStatus.sender_email}
+                  {user?.email || emailStatus.sender_email}
                 </span>
               </div>
             </div>
@@ -346,7 +603,7 @@ export default function Settings() {
               </div>
             ) : null}
             <p className="text-xs text-gray-500 mt-3">
-              Update credentials below and click Save, then Test connection.
+              Your logged-in email (<span className="font-medium text-gray-700">{user?.email || emailStatus.sender_email}</span>) is used by default to send and receive all mails. Enter your App Password below and click Save, then Test connection.
             </p>
           </>
         ) : (
@@ -357,7 +614,12 @@ export default function Settings() {
       </div>
 
       <div className="bg-white border border-gray-200 rounded-lg p-5">
-        <h2 className="text-sm font-semibold text-gray-900 mb-4">Email credentials</h2>
+        <div className="mb-4">
+          <h2 className="text-sm font-semibold text-gray-900">Email credentials</h2>
+          <p className="text-xs text-gray-500 mt-0.5">
+            By default, your logged-in email (<span className="font-medium text-gray-700">{user?.email || 'your account'}</span>) sends and receives all mails.
+          </p>
+        </div>
         {isLoading ? (
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <Spinner /> Loading...

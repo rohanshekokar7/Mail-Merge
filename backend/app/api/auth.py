@@ -194,7 +194,7 @@ def email_status(
     db: Session = Depends(get_db),
 ):
     creds = resolve_user_sending_creds(db, current_user)
-    smtp_ok, imap_ok, error = connection_ok(db)
+    smtp_ok, imap_ok, error = connection_ok(db, creds=creds)
     return {
         "smtp_ok": smtp_ok,
         "imap_ok": imap_ok,
@@ -213,7 +213,7 @@ def email_test(
     db: Session = Depends(get_db),
 ):
     creds = resolve_user_sending_creds(db, current_user)
-    smtp_ok, imap_ok, error = connection_ok(db)
+    smtp_ok, imap_ok, error = connection_ok(db, creds=creds)
     return {
         "smtp_ok": smtp_ok,
         "imap_ok": imap_ok,
