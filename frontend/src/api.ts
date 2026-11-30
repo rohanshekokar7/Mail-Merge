@@ -154,6 +154,9 @@ export const createCampaign = (body: { name: string; thread_emails?: boolean }) 
 export const getCampaign = (id: number) =>
   http.get<CampaignDetail>(`/api/campaigns/${id}`).then((r) => r.data);
 
+export const deleteCampaign = (id: number) =>
+  http.delete<{ ok: boolean }>(`/api/campaigns/${id}`).then((r) => r.data);
+
 export const patchCampaign = (
   id: number,
   body: { status?: string; name?: string; thread_emails?: boolean },

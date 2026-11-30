@@ -148,10 +148,10 @@ export default function GmailComposer({
   };
 
   return (
-    <div className="space-y-1">
+    <div className="space-y-2 p-3">
       {/* Clean Top Header & Simple Toolbar */}
       <div className="flex items-center justify-between pb-1">
-        <label className="text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
+        <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
           Message Body
         </label>
 
@@ -235,7 +235,7 @@ export default function GmailComposer({
       </div>
 
       {/* Editor Body */}
-      <div className="border border-slate-300 rounded-md bg-white focus-within:ring-1 focus-within:ring-slate-900 focus-within:border-slate-900 overflow-hidden shadow-2xs">
+      <div className="border border-slate-200 rounded-xl bg-white focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-400 overflow-hidden transition-all">
         {format === 'plaintext' ? (
           <textarea
             rows={12}

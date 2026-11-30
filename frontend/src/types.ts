@@ -236,7 +236,10 @@ export interface MailMergeExecuteRequest {
   recipients: MailMergeRecipient[];
   save_contacts?: boolean;
   send_mode?: 'immediate' | 'queue';
+  scheduled_at?: string;
   filter_invalid?: boolean;
+  cc?: string;
+  bcc?: string;
 }
 
 export interface MailMergeExecuteResponse {
@@ -338,12 +341,19 @@ export interface AdminStats {
     sent: number;
     pending: number;
     failed: number;
+    opened?: number;
+    replied?: number;
     delivery_rate: number;
   };
 }
 
 export interface AdminUserItem extends User {
   campaigns_count: number;
+  mails_sent?: number;
+  mails_pending?: number;
+  mails_failed?: number;
+  mails_opened?: number;
+  mails_replied?: number;
 }
 
 export interface AdminMailMergeAuditItem {
@@ -358,5 +368,7 @@ export interface AdminMailMergeAuditItem {
   sent_count: number;
   pending_count: number;
   failed_count: number;
+  opened_count?: number;
+  replied_count?: number;
 }
 

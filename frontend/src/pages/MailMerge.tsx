@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { listCampaigns, executeMailMerge, sendTestMailMerge } from '../api';
+import { listCampaigns, executeMailMerge, sendTestMailMerge, deleteCampaign } from '../api';
 import { useAuth } from '../context/AuthContext';
 import GmailComposer from '../components/GmailComposer';
 import SignatureEditor from '../components/SignatureEditor';
@@ -81,23 +81,33 @@ export default function MailMerge() {
   const [recipients, setRecipients] = useState<RecipientRow[]>([]);
   const [availableTags, setAvailableTags] = useState<string[]>(['name', 'email']);
   const [showCsvPreview, setShowCsvPreview] = useState(true);
+  const [showCc, setShowCc] = useState(false);
+  const [showBcc, setShowBcc] = useState(false);
+  const [ccEmails, setCcEmails] = useState('');
+  const [bccEmails, setBccEmails] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Email Content
-  const [subject, setSubject] = useState('Brief question regarding {{ company_name }}');
-  const [body, setBody] = useState(
-    `<p>Hello {{ name }},</p><p>I hope this message finds you well at {{ company_name }}.</p><p>I am reaching out to discuss how our platform can support your team with streamlined outreach and communication workflows.</p><p>Would you be open to a brief conversation later this week?</p><p>Sincerely,<br/>Account Executive</p><p style="font-size:12px;color:#94a3b8;margin-top:24px;">To opt out of future emails, reply with {{ unsubscribe_keyword }}.</p>`
-  );
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState('<p>Hello,</p><p><br/></p>');
 
   const [activeField, setActiveField] = useState<'subject' | 'body'>('body');
   const subjectInputRef = useRef<HTMLInputElement>(null);
   const insertTokenRef = useRef<((tag: string) => void) | null>(null);
 
-  // Sending & Toast State
+  // Sending, Schedule Send & Toast State
   const [isSending, setIsSending] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'info' | 'success' | 'error' } | null>(null);
   const [showTestModal, setShowTestModal] = useState(false);
   const [testEmailAddress, setTestEmailAddress] = useState(user?.email || '');
+  const [showSendMenu, setShowSendMenu] = useState(false);
+  const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [scheduleDateTime, setScheduleDateTime] = useState(() => {
+    const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    d.setHours(9, 0, 0, 0);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  });
+  const sendMenuRef = useRef<HTMLDivElement>(null);
 
   // Gmail-Style Signature State
   const [signatures, setSignatures] = useState<EmailSignature[]>(() => {
@@ -121,6 +131,9 @@ export default function MailMerge() {
       if (signatureMenuRef.current && !signatureMenuRef.current.contains(e.target as Node)) {
         setShowSignatureMenu(false);
       }
+      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
+        setShowSendMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -141,7 +154,7 @@ export default function MailMerge() {
           setActiveSignatureId(defSig.id);
           setBody((prev) => {
             if (/data-signature=["']true["']/i.test(prev)) return prev;
-            return `${prev}<div data-signature="true" style="margin-top:16px;padding-top:10px;border-top:1px solid #e2e8f0;">${defSig.content}</div>`;
+            return `${prev}<div data-signature="true" style="margin-top:16px;">${defSig.content}</div>`;
           });
         }
       }
@@ -170,7 +183,7 @@ export default function MailMerge() {
     }
     const sig = signatures.find((s) => s.id === sigId);
     if (!sig) return;
-    const sigHtml = `<div data-signature="true" style="margin-top:16px;padding-top:10px;border-top:1px solid #e2e8f0;">${sig.content}</div>`;
+    const sigHtml = `<div data-signature="true" style="margin-top:16px;">${sig.content}</div>`;
     setBody(`${stripped}${sigHtml}`);
     setActiveSignatureId(sig.id);
     setShowSignatureMenu(false);
@@ -205,7 +218,7 @@ export default function MailMerge() {
       persistSignatures(updated);
       if (activeSignatureId === editingSigId) {
         const stripped = body.replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '').trimEnd();
-        setBody(`${stripped}<div data-signature="true" style="margin-top:16px;padding-top:10px;border-top:1px solid #e2e8f0;">${htmlContent}</div>`);
+        setBody(`${stripped}<div data-signature="true" style="margin-top:16px;">${htmlContent}</div>`);
       }
     } else {
       const newSig: EmailSignature = {
@@ -216,7 +229,7 @@ export default function MailMerge() {
       const updated = [...signatures, newSig];
       persistSignatures(updated);
       const stripped = body.replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '').trimEnd();
-      setBody(`${stripped}<div data-signature="true" style="margin-top:16px;padding-top:10px;border-top:1px solid #e2e8f0;">${htmlContent}</div>`);
+      setBody(`${stripped}<div data-signature="true" style="margin-top:16px;">${htmlContent}</div>`);
       setActiveSignatureId(newSig.id);
     }
     setShowSignatureModal(false);
@@ -304,7 +317,7 @@ export default function MailMerge() {
     if (nameIdx === -1) nameIdx = headers.findIndex((h) => /name/i.test(h));
 
     const rows: RecipientRow[] = [];
-    const tags = new Set<string>(['name', 'email', 'unsubscribe_keyword']);
+    const tags = new Set<string>();
 
     headers.forEach((h) => {
       const clean = h.toLowerCase().replace(/[^a-z0-9_]/g, '_');
@@ -426,6 +439,8 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         save_contacts: true,
         send_mode: 'immediate',
         filter_invalid: true,
+        cc: ccEmails.trim() || undefined,
+        bcc: bccEmails.trim() || undefined,
       });
 
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
@@ -440,6 +455,61 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       setIsSending(false);
       const msg = err.response?.data?.detail || err.message || 'Failed to dispatch email';
       setToast({ message: `Error sending mail merge: ${msg}`, type: 'error' });
+    }
+  };
+
+  // Schedule Send Mail Merge
+  const handleScheduleSend = async () => {
+    if (recipients.length === 0) {
+      alert('Please select or upload at least one recipient (CSV file).');
+      return;
+    }
+    if (!subject.trim()) {
+      alert('Subject line cannot be empty.');
+      return;
+    }
+    if (!body.trim()) {
+      alert('Message body cannot be empty.');
+      return;
+    }
+    if (!scheduleDateTime) {
+      alert('Please pick a date and time to schedule.');
+      return;
+    }
+
+    setIsSending(true);
+    try {
+      await executeMailMerge({
+        campaign_name: subject.slice(0, 40) || 'Scheduled Mail Merge',
+        subject_template: subject,
+        body_template: body,
+        format: 'html',
+        recipients: recipients.map((r) => ({
+          email: r.email,
+          name: r.name,
+          custom_fields: r.custom_fields,
+        })),
+        save_contacts: true,
+        send_mode: 'queue',
+        scheduled_at: new Date(scheduleDateTime).toISOString(),
+        filter_invalid: true,
+        cc: ccEmails.trim() || undefined,
+        bcc: bccEmails.trim() || undefined,
+      });
+
+      queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      setIsSending(false);
+      setShowScheduleModal(false);
+      setIsComposeOpen(false);
+      setToast({
+        message: `✓ Scheduled! ${recipients.length} emails queued for ${new Date(scheduleDateTime).toLocaleString()}.`,
+        type: 'success',
+      });
+      setTimeout(() => setToast(null), 6000);
+    } catch (err: any) {
+      setIsSending(false);
+      const msg = err.response?.data?.detail || err.message || 'Failed to schedule email';
+      setToast({ message: `Error scheduling mail merge: ${msg}`, type: 'error' });
     }
   };
 
@@ -597,10 +667,32 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                         </div>
                       </div>
                     </div>
-                    <div className="text-right">
+                    <div className="flex items-center gap-3">
                       <span className="text-xs font-medium text-blue-600 hover:underline">
                         View Report &rarr;
                       </span>
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          if (!window.confirm(`Delete "${c.name}"?`)) return;
+                          try {
+                            await deleteCampaign(c.id);
+                            queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+                            setToast({ message: `Deleted "${c.name}"`, type: 'info' });
+                            setTimeout(() => setToast(null), 3000);
+                          } catch (err: any) {
+                            const msg = err?.response?.data?.detail || err?.message || 'Failed to delete';
+                            setToast({ message: `Delete failed: ${msg}`, type: 'error' });
+                          }
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                        title="Delete"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                        </svg>
+                      </button>
                     </div>
                   </div>
                 );
@@ -708,19 +800,23 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         </div>
       )}
 
-      {/* STEP 2: GMAIL + STREAK FULL-SCREEN COMPOSE & ATTACHED CSV VIEW */}
+      {/* STEP 2: GMAIL FULL-SCREEN COMPOSE & ATTACHED CSV VIEW */}
       {isComposeOpen && (
-        <div
-          className={`fixed z-50 bg-white border border-slate-300 rounded-t-xl shadow-2xl flex flex-col transition-all duration-150 ${
-            isMaximized
-              ? 'inset-2 sm:inset-4 w-auto h-auto rounded-b-xl'
-              : isMinimized
-              ? 'bottom-0 right-8 w-80 h-10 overflow-hidden'
-              : 'bottom-0 right-8 w-[640px] max-w-[calc(100vw-2rem)] h-[580px] max-h-[calc(100vh-4rem)]'
-          }`}
-        >
-          {/* 1. Gmail Titlebar */}
-          <div className="bg-slate-900 text-white px-4 py-2.5 rounded-t-xl flex items-center justify-between select-none">
+        <>
+          {isMaximized && !isMinimized && (
+            <div className="fixed inset-0 bg-slate-950/35 backdrop-blur-[1px] z-40" />
+          )}
+          <div
+            className={`fixed z-50 bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden transition-all duration-150 ${
+              isMaximized
+                ? 'inset-3 sm:inset-5 w-auto h-auto rounded-2xl'
+                : isMinimized
+                ? 'bottom-0 right-8 w-80 h-10 rounded-t-xl overflow-hidden'
+                : 'bottom-0 right-8 w-[640px] max-w-[calc(100vw-2rem)] h-[580px] max-h-[calc(100vh-4rem)] rounded-t-xl'
+            }`}
+          >
+            {/* 1. Gmail Titlebar */}
+            <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between select-none shrink-0">
             <div className="flex items-center gap-2">
               <span className="font-semibold text-xs text-slate-100">New Message</span>
               <span className="text-[11px] text-slate-300">&bull; Mail Merge</span>
@@ -825,7 +921,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {recipients.map((rec, idx) => (
-                          <tr key={`${rec.email}-${idx}`} className="hover:bg-blue-50/40 transition-colors">
+                          <tr key={`${rec.email}-${idx}`} className="even:bg-slate-50/40 hover:bg-blue-50/50 transition-colors">
                             <td className="py-2 px-3 text-slate-400 font-mono text-[11px]">{idx + 1}</td>
                             {csvHeaders.length > 0 ? (
                               csvHeaders.map((h) => {
@@ -919,27 +1015,97 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                     )}
                   </div>
 
-                  {isMaximized && !showCsvPreview && recipients.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowCsvPreview(true)}
-                      className="text-xs font-medium text-blue-600 hover:text-blue-800 hover:bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200 transition-colors cursor-pointer"
-                    >
-                      Show CSV Table ({recipients.length})
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!showCc && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCc(true)}
+                        className="text-xs font-medium text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
+                      >
+                        Cc
+                      </button>
+                    )}
+                    {!showBcc && (
+                      <button
+                        type="button"
+                        onClick={() => setShowBcc(true)}
+                        className="text-xs font-medium text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
+                      >
+                        Bcc
+                      </button>
+                    )}
+                    {isMaximized && !showCsvPreview && recipients.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCsvPreview(true)}
+                        className="text-xs font-medium text-blue-600 hover:text-blue-800 hover:bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200 transition-colors cursor-pointer"
+                      >
+                        Show CSV Table ({recipients.length})
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-              {/* 3. Streak Merge Fields Row */}
+                {/* Optional Cc Row */}
+                {showCc && (
+                  <div className="px-4 py-2 border-b border-slate-200 flex items-center gap-2 bg-white">
+                    <span className="text-xs font-semibold text-slate-500 w-10 select-none shrink-0">Cc:</span>
+                    <input
+                      type="text"
+                      value={ccEmails}
+                      onChange={(e) => setCcEmails(e.target.value)}
+                      placeholder="Comma-separated emails (e.g. lead@ecell.in, team@ecell.in)"
+                      className="w-full text-xs text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCcEmails('');
+                        setShowCc(false);
+                      }}
+                      className="text-slate-400 hover:text-slate-700 text-sm leading-none cursor-pointer"
+                      title="Remove Cc"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                )}
+
+                {/* Optional Bcc Row */}
+                {showBcc && (
+                  <div className="px-4 py-2 border-b border-slate-200 flex items-center gap-2 bg-white">
+                    <span className="text-xs font-semibold text-slate-500 w-10 select-none shrink-0">Bcc:</span>
+                    <input
+                      type="text"
+                      value={bccEmails}
+                      onChange={(e) => setBccEmails(e.target.value)}
+                      placeholder="Comma-separated hidden BCC emails"
+                      className="w-full text-xs text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBccEmails('');
+                        setShowBcc(false);
+                      }}
+                      className="text-slate-400 hover:text-slate-700 text-sm leading-none cursor-pointer"
+                      title="Remove Bcc"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                )}
+
+              {/* 3. Merge Fields Row */}
               {recipients.length > 0 && (
-                <div className="px-4 py-1.5 bg-slate-50/80 border-b border-slate-200 flex items-center gap-1.5 flex-wrap text-xs">
-                  <span className="text-[11px] font-semibold text-slate-500">Insert Variable:</span>
+                <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex items-center gap-1.5 flex-wrap text-xs">
+                  <span className="text-[11px] font-semibold text-slate-500 mr-1">Insert Variable:</span>
                   {availableTags.map((tag) => (
                     <button
                       key={tag}
                       type="button"
                       onClick={() => insertToken(tag)}
-                      className="px-2 py-0.5 text-xs font-mono font-medium rounded bg-white text-indigo-700 border border-indigo-200 hover:bg-indigo-50 hover:border-indigo-300 shadow-2xs transition-all active:scale-95"
+                      className="px-2.5 py-0.5 text-[11px] font-mono font-medium rounded-full bg-white text-indigo-700 border border-indigo-200/80 hover:bg-indigo-50 hover:border-indigo-300 transition-all active:scale-95 cursor-pointer"
                     >
                       +&#123;&#123;&nbsp;{tag}&nbsp;&#125;&#125;
                     </button>
@@ -948,14 +1114,15 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               )}
 
               {/* 4. Subject Line */}
-              <div className="px-4 py-2 border-b border-slate-200 flex items-center bg-white">
+              <div className="px-4 py-2.5 border-b border-slate-200 flex items-center gap-2 bg-white">
+                <span className="text-xs font-semibold text-slate-500 w-14 select-none shrink-0">Subject:</span>
                 <input
                   ref={subjectInputRef}
                   type="text"
                   value={subject}
                   onFocus={() => setActiveField('subject')}
                   onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Subject"
+                  placeholder="Enter email subject..."
                   className="w-full text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
                 />
               </div>
@@ -975,8 +1142,8 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               {/* 6. Gmail Bottom Bar */}
               <div className="bg-white border-t border-slate-200 px-4 py-3 flex items-center justify-between select-none">
                 <div className="flex items-center gap-3">
-                  {/* Send Button */}
-                  <div className="inline-flex rounded-full shadow-xs">
+                  {/* Send & Schedule Split Button */}
+                  <div className="relative inline-flex rounded-full shadow-xs" ref={sendMenuRef}>
                     <button
                       type="button"
                       disabled={isSending}
@@ -994,12 +1161,43 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowTestModal(true)}
-                      className="bg-[#0b57d0] hover:bg-[#0842a0] text-white px-2.5 py-2 rounded-r-full border-l border-blue-400 text-xs hover:bg-blue-800 transition-colors cursor-pointer"
-                      title="Send Test Email"
+                      onClick={() => setShowSendMenu((prev) => !prev)}
+                      className="bg-[#0b57d0] hover:bg-[#0842a0] text-white px-2.5 py-2 rounded-r-full border-l border-blue-400 text-xs transition-colors cursor-pointer"
+                      title="More send options"
                     >
                       &#9662;
                     </button>
+
+                    {showSendMenu && (
+                      <div className="absolute bottom-10 left-0 w-52 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-50 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowSendMenu(false);
+                            setShowScheduleModal(true);
+                          }}
+                          className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 font-medium cursor-pointer"
+                        >
+                          <svg className="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+                          </svg>
+                          <span>Schedule send</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowSendMenu(false);
+                            setShowTestModal(true);
+                          }}
+                          className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 font-medium cursor-pointer"
+                        >
+                          <svg className="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
+                          </svg>
+                          <span>Send test email</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Tracking Badge */}
@@ -1109,6 +1307,87 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               </div>
             </div>
           )}
+          </div>
+        </>
+      )}
+
+      {/* Schedule Send Modal (Gmail Style) */}
+      {showScheduleModal && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full overflow-hidden border border-slate-200">
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Schedule send</h3>
+              <button
+                type="button"
+                onClick={() => setShowScheduleModal(false)}
+                className="text-slate-300 hover:text-white text-lg leading-none cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Quick options
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                    d.setHours(9, 0, 0, 0);
+                    setScheduleDateTime(new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs rounded-lg border border-slate-200 hover:bg-slate-50 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="font-medium text-slate-800">Tomorrow morning</span>
+                  <span className="text-slate-500">9:00 AM</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                    d.setHours(14, 0, 0, 0);
+                    setScheduleDateTime(new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs rounded-lg border border-slate-200 hover:bg-slate-50 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="font-medium text-slate-800">Tomorrow afternoon</span>
+                  <span className="text-slate-500">2:00 PM</span>
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Pick date &amp; time
+                </label>
+                <input
+                  type="datetime-local"
+                  value={scheduleDateTime}
+                  onChange={(e) => setScheduleDateTime(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowScheduleModal(false)}
+                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={handleScheduleSend}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-full shadow-xs cursor-pointer"
+                >
+                  {isSending ? 'Scheduling...' : 'Schedule send'}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import (
-    User, UserRole, Campaign, ScheduledSend, SendStatus, Contact,
+    User, UserRole, Campaign, Enrollment, ScheduledSend, SendStatus, Contact, Event, EventType,
 )
 from ..auth_utils import (
     hash_password,
@@ -53,6 +53,8 @@ def get_admin_system_stats(
     pending_sends = db.scalar(select(func.count(ScheduledSend.id)).where(ScheduledSend.status == SendStatus.pending)) or 0
     failed_sends = db.scalar(select(func.count(ScheduledSend.id)).where(ScheduledSend.status == SendStatus.failed)) or 0
     total_contacts = db.scalar(select(func.count(Contact.id))) or 0
+    total_opened = db.scalar(select(func.count(Event.id)).where(Event.type == EventType.opened)) or 0
+    total_replied = db.scalar(select(func.count(Event.id)).where(Event.type == EventType.replied)) or 0
 
     return {
         "users": {
@@ -68,6 +70,8 @@ def get_admin_system_stats(
             "sent": sent_sends,
             "pending": pending_sends,
             "failed": failed_sends,
+            "opened": total_opened,
+            "replied": total_replied,
             "delivery_rate": (sent_sends / total_sends * 100) if total_sends > 0 else 0,
         },
     }
@@ -82,6 +86,49 @@ def list_admin_users(
     results = []
     for u in users:
         camp_count = db.scalar(select(func.count(Campaign.id)).where(Campaign.user_id == u.id)) or 0
+        mails_sent = (
+            db.scalar(
+                select(func.count(ScheduledSend.id))
+                .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .join(Campaign, Enrollment.campaign_id == Campaign.id)
+                .where(Campaign.user_id == u.id, ScheduledSend.status == SendStatus.sent)
+            )
+            or 0
+        )
+        mails_pending = (
+            db.scalar(
+                select(func.count(ScheduledSend.id))
+                .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .join(Campaign, Enrollment.campaign_id == Campaign.id)
+                .where(Campaign.user_id == u.id, ScheduledSend.status == SendStatus.pending)
+            )
+            or 0
+        )
+        mails_failed = (
+            db.scalar(
+                select(func.count(ScheduledSend.id))
+                .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .join(Campaign, Enrollment.campaign_id == Campaign.id)
+                .where(Campaign.user_id == u.id, ScheduledSend.status == SendStatus.failed)
+            )
+            or 0
+        )
+        mails_opened = (
+            db.scalar(
+                select(func.count(Event.id))
+                .join(Campaign, Event.campaign_id == Campaign.id)
+                .where(Campaign.user_id == u.id, Event.type == EventType.opened)
+            )
+            or 0
+        )
+        mails_replied = (
+            db.scalar(
+                select(func.count(Event.id))
+                .join(Campaign, Event.campaign_id == Campaign.id)
+                .where(Campaign.user_id == u.id, Event.type == EventType.replied)
+            )
+            or 0
+        )
         results.append({
             "id": u.id,
             "email": u.email,
@@ -94,6 +141,11 @@ def list_admin_users(
             "smtp_username": u.smtp_username or u.email,
             "smtp_password_set": bool(u.smtp_password),
             "campaigns_count": camp_count,
+            "mails_sent": mails_sent,
+            "mails_pending": mails_pending,
+            "mails_failed": mails_failed,
+            "mails_opened": mails_opened,
+            "mails_replied": mails_replied,
             "created_at": u.created_at.isoformat() if u.created_at else "",
             "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
         })
@@ -199,7 +251,7 @@ def list_all_mail_merges(
         user = c.user
         total_recipients = len(c.enrollments) if c.enrollments else 0
 
-        # Gather send statuses across enrollments
+        # Gather send & engagement statuses across enrollments
         sent_count = 0
         pending_count = 0
         failed_count = 0
@@ -211,6 +263,23 @@ def list_all_mail_merges(
                     pending_count += 1
                 elif s.status == SendStatus.failed:
                     failed_count += 1
+
+        opened_count = (
+            db.scalar(
+                select(func.count(Event.id)).where(
+                    Event.campaign_id == c.id, Event.type == EventType.opened
+                )
+            )
+            or 0
+        )
+        replied_count = (
+            db.scalar(
+                select(func.count(Event.id)).where(
+                    Event.campaign_id == c.id, Event.type == EventType.replied
+                )
+            )
+            or 0
+        )
 
         results.append({
             "campaign_id": c.id,
@@ -224,5 +293,7 @@ def list_all_mail_merges(
             "sent_count": sent_count,
             "pending_count": pending_count,
             "failed_count": failed_count,
+            "opened_count": opened_count,
+            "replied_count": replied_count,
         })
     return results

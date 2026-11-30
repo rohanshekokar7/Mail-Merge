@@ -114,7 +114,7 @@ export default function App() {
       </header>
 
       {/* Main Container: Sidebar + Active View */}
-      <div className="relative z-10 flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden">
         <Sidebar />
         <main className="flex-1 p-6 overflow-y-auto">
           <Outlet />

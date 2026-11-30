@@ -222,7 +222,10 @@ class MailMergeExecuteRequest(BaseModel):
     recipients: list[RecipientItem]
     save_contacts: bool = True
     send_mode: str = "immediate"  # "immediate" or "queue"
+    scheduled_at: Optional[str] = None
     filter_invalid: bool = True  # Safeguard against hard bounces and non-existent domains
+    cc: Optional[str] = None
+    bcc: Optional[str] = None
 
 
 @router.post("/execute")
@@ -291,13 +294,24 @@ def execute_mail_merge(
                 skipped_count += 1
                 continue
 
+        # Prepare custom fields including optional CC/BCC
+        row_cf = dict(r.custom_fields or {})
+        if payload.cc and payload.cc.strip():
+            row_cf["_cc"] = payload.cc.strip()
+        else:
+            row_cf.pop("_cc", None)
+        if payload.bcc and payload.bcc.strip():
+            row_cf["_bcc"] = payload.bcc.strip()
+        else:
+            row_cf.pop("_bcc", None)
+
         # Find or create contact
         contact = db.scalar(select(Contact).where(Contact.email == clean_email))
         if not contact:
             contact = Contact(
                 email=clean_email,
                 name=r.name.strip() if r.name else None,
-                custom_fields=r.custom_fields,
+                custom_fields=row_cf,
                 stage=ContactStage.new,
                 source="mail_merge",
             )
@@ -308,7 +322,11 @@ def execute_mail_merge(
                 if r.name and not contact.name:
                     contact.name = r.name.strip()
                 merged_cf = dict(contact.custom_fields or {})
-                merged_cf.update(r.custom_fields or {})
+                merged_cf.update(row_cf)
+                if not payload.cc:
+                    merged_cf.pop("_cc", None)
+                if not payload.bcc:
+                    merged_cf.pop("_bcc", None)
                 contact.custom_fields = merged_cf
                 db.flush()
 
@@ -316,7 +334,8 @@ def execute_mail_merge(
             skipped_count += 1
             continue
 
-        # Check existing enrollment
+        # Reuse existing enrollment if this email appears multiple times in the CSV
+        # so every row in the uploaded CSV still receives its mail.
         existing_enr = db.scalar(
             select(Enrollment).where(
                 Enrollment.contact_id == contact.id,
@@ -324,21 +343,28 @@ def execute_mail_merge(
             )
         )
         if existing_enr:
-            skipped_count += 1
-            continue
-
-        enrollment = Enrollment(
-            contact_id=contact.id,
-            campaign_id=campaign.id,
-            status=EnrollmentStatus.active,
-            stage=RecipientStage.pending,
-        )
-        db.add(enrollment)
-        db.flush()
+            enrollment = existing_enr
+        else:
+            enrollment = Enrollment(
+                contact_id=contact.id,
+                campaign_id=campaign.id,
+                status=EnrollmentStatus.active,
+                stage=RecipientStage.pending,
+            )
+            db.add(enrollment)
+            db.flush()
 
         # Send time
         if payload.send_mode == "immediate":
             send_at = now
+        elif payload.scheduled_at:
+            try:
+                parsed_dt = datetime.fromisoformat(payload.scheduled_at.replace("Z", "+00:00"))
+                if parsed_dt.tzinfo is not None:
+                    parsed_dt = parsed_dt.astimezone().replace(tzinfo=None)
+                send_at = parsed_dt
+            except Exception:
+                send_at = _jittered_send_at(now, db)
         else:
             send_at = _jittered_send_at(now, db)
 

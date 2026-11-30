@@ -154,10 +154,13 @@ def tick_send_queue() -> None:
                 db.flush()
 
                 user_creds = resolve_user_sending_creds(db, campaign.user) if campaign.user else None
+                cf = contact.custom_fields or {}
                 msg_id, thread_id = send_email(
                     contact.email, subject, body, fmt,
                     in_reply_to=in_reply_to, references=references,
                     creds=user_creds,
+                    cc=cf.get("_cc"),
+                    bcc=cf.get("_bcc"),
                 )
                 s.gmail_message_id = msg_id
                 s.gmail_thread_id = thread_id
@@ -237,10 +240,13 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
         db.flush()
 
         user_creds = resolve_user_sending_creds(db, campaign.user) if campaign.user else None
+        cf = contact.custom_fields or {}
         msg_id, thread_id = send_email(
             contact.email, subject, body, fmt,
             in_reply_to=in_reply_to, references=references,
             creds=user_creds,
+            cc=cf.get("_cc"),
+            bcc=cf.get("_bcc"),
         )
         s.gmail_message_id = msg_id
         s.gmail_thread_id = thread_id

@@ -163,25 +163,25 @@ export default function Admin() {
 
         <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Total Mail Merges
+            Complete Outreach
           </div>
           <div className="text-2xl font-bold text-slate-900 mt-2">
             {statsLoading ? '...' : stats?.merges.total_campaigns ?? 0}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Across all organizational accounts
+            {stats?.deliveries.opened ?? 0} seen &bull; {stats?.deliveries.replied ?? 0} replied
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Dispatched Emails
+            Complete Mails Sent
           </div>
           <div className="text-2xl font-bold text-slate-900 mt-2">
             {statsLoading ? '...' : stats?.deliveries.sent ?? 0}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {stats?.deliveries.pending ?? 0} queued / pending
+            {stats?.deliveries.pending ?? 0} pending &bull; {stats?.deliveries.failed ?? 0} failed
           </div>
         </div>
 
@@ -190,10 +190,10 @@ export default function Admin() {
             Delivery Success Rate
           </div>
           <div className="text-2xl font-bold text-slate-900 mt-2">
-            {statsLoading ? '...' : `${stats?.deliveries.delivery_rate ?? 100}%`}
+            {statsLoading ? '...' : `${(stats?.deliveries.delivery_rate ?? 100).toFixed(1)}%`}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {stats?.deliveries.failed ?? 0} delivery failures
+            Out of {stats?.deliveries.total ?? 0} total queued
           </div>
         </div>
       </div>
@@ -256,7 +256,9 @@ export default function Admin() {
                     <th className="py-3 px-4">Registered Sender Email</th>
                     <th className="py-3 px-4">Role</th>
                     <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-center">Mail Merges</th>
+                    <th className="py-3 px-4 text-center">Outreach</th>
+                    <th className="py-3 px-4 text-center">Mails Sent</th>
+                    <th className="py-3 px-4 text-center">Seen / Replied</th>
                     <th className="py-3 px-4">Joined</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
@@ -264,13 +266,13 @@ export default function Admin() {
                 <tbody className="divide-y divide-slate-100">
                   {usersLoading ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
                         Loading directory...
                       </td>
                     </tr>
                   ) : filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
                         No registered users found matching "{search}".
                       </td>
                     </tr>
@@ -317,6 +319,19 @@ export default function Admin() {
                         </td>
                         <td className="py-3 px-4 text-center font-semibold text-slate-700">
                           {u.campaigns_count}
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span className="font-bold text-slate-900">{u.mails_sent ?? 0}</span>
+                          {((u.mails_pending ?? 0) > 0 || (u.mails_failed ?? 0) > 0) && (
+                            <div className="text-[10px] text-slate-400">
+                              {u.mails_pending ?? 0}p / {u.mails_failed ?? 0}f
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-center text-slate-600">
+                          <span className="text-emerald-700 font-medium">{u.mails_opened ?? 0}</span>
+                          <span className="text-slate-300 mx-1">/</span>
+                          <span className="text-amber-700 font-medium">{u.mails_replied ?? 0}</span>
                         </td>
                         <td className="py-3 px-4 text-slate-500">
                           {new Date(u.created_at).toLocaleDateString()}
@@ -390,7 +405,9 @@ export default function Admin() {
                     <th className="py-3 px-4">Registered Owner</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 text-center">Total Recipients</th>
-                    <th className="py-3 px-4 text-center">Delivered</th>
+                    <th className="py-3 px-4 text-center">Sent</th>
+                    <th className="py-3 px-4 text-center">Seen</th>
+                    <th className="py-3 px-4 text-center">Replied</th>
                     <th className="py-3 px-4 text-center">Pending</th>
                     <th className="py-3 px-4 text-center">Failed</th>
                     <th className="py-3 px-4">Initiated</th>
@@ -400,13 +417,13 @@ export default function Admin() {
                 <tbody className="divide-y divide-slate-100">
                   {mergesLoading ? (
                     <tr>
-                      <td colSpan={9} className="py-8 text-center text-slate-400">
+                      <td colSpan={11} className="py-8 text-center text-slate-400">
                         Loading organization mail merges...
                       </td>
                     </tr>
                   ) : merges.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-8 text-center text-slate-400">
+                      <td colSpan={11} className="py-8 text-center text-slate-400">
                         No mail merges have been executed yet.
                       </td>
                     </tr>
@@ -435,7 +452,13 @@ export default function Admin() {
                         <td className="py-3 px-4 text-center font-medium text-emerald-700">
                           {m.sent_count}
                         </td>
+                        <td className="py-3 px-4 text-center font-medium text-blue-700">
+                          {m.opened_count ?? 0}
+                        </td>
                         <td className="py-3 px-4 text-center font-medium text-amber-700">
+                          {m.replied_count ?? 0}
+                        </td>
+                        <td className="py-3 px-4 text-center font-medium text-slate-600">
                           {m.pending_count}
                         </td>
                         <td className="py-3 px-4 text-center font-medium text-rose-700">

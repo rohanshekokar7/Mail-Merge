@@ -17,6 +17,14 @@ def _html_to_text(html: str) -> str:
     return text.strip()
 
 
+def _parse_addr_list(val: list[str] | str | None) -> list[str]:
+    if not val:
+        return []
+    if isinstance(val, str):
+        return [a.strip() for a in val.split(",") if a.strip() and "@" in a]
+    return [a.strip() for a in val if isinstance(a, str) and a.strip() and "@" in a]
+
+
 def send_email(
     to_email: str,
     subject: str,
@@ -25,6 +33,8 @@ def send_email(
     in_reply_to: str | None = None,
     references: str | None = None,
     creds: dict | None = None,
+    cc: list[str] | str | None = None,
+    bcc: list[str] | str | None = None,
 ) -> tuple[str, str]:
     """Send an email via SMTP.
 
@@ -53,7 +63,12 @@ def send_email(
         msg.attach(MIMEText(_html_to_text(body), "plain", "utf-8"))
         msg.attach(MIMEText(body, "html", "utf-8"))
 
+    cc_list = _parse_addr_list(cc)
+    bcc_list = _parse_addr_list(bcc)
+
     msg["To"] = to_email
+    if cc_list:
+        msg["Cc"] = ", ".join(cc_list)
     msg["From"] = formataddr((creds["sender_name"], sender_email))
     msg["Subject"] = subject
     msg["Message-ID"] = msg_id
@@ -67,6 +82,8 @@ def send_email(
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = references or in_reply_to
 
+    all_recipients = [to_email] + cc_list + bcc_list
+
     smtp = smtplib.SMTP(creds["smtp_host"], creds["smtp_port"], timeout=30)
     try:
         smtp.ehlo()
@@ -74,7 +91,7 @@ def send_email(
             smtp.starttls()
             smtp.ehlo()
         smtp.login(creds["smtp_username"], creds["smtp_password"])
-        smtp.sendmail(sender_email, [to_email], msg.as_string())
+        smtp.sendmail(sender_email, all_recipients, msg.as_string())
     except smtplib.SMTPRecipientsRefused as e:
         # Recipient address rejected (e.g. 550 User unknown, mailbox not found)
         raise RuntimeError(f"Address not found / rejected by recipient mail server: {e}")
