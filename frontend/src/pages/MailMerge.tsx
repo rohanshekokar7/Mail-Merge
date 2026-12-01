@@ -426,7 +426,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     setToast({ message: `Sending mail merge to ${recipients.length} recipients...`, type: 'info' });
 
     try {
-      await executeMailMerge({
+      const res = await executeMailMerge({
         campaign_name: subject.slice(0, 40) || 'Mail Merge',
         subject_template: subject,
         body_template: body,
@@ -446,11 +446,18 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
       setIsSending(false);
       setIsComposeOpen(false);
+      const imm = res.immediate_count ?? res.scheduled_sends;
+      const queued = res.queued_count ?? 0;
+      const cap = res.daily_cap ?? 100;
+      const toastMsg =
+        queued > 0
+          ? `✓ Safe Sending active: sending ${imm} now (5–12s apart) and safely queuing ${queued} in staggered batches (max ${cap}/day) to avoid Spam.`
+          : `✓ Safe Sending active: dispatching ${imm} emails with 5–12s human-like delays.`;
       setToast({
-        message: `✓ Message sent! Mail merge dispatched to ${recipients.length} recipients.`,
+        message: toastMsg,
         type: 'success',
       });
-      setTimeout(() => setToast(null), 6000);
+      setTimeout(() => setToast(null), 8000);
     } catch (err: any) {
       setIsSending(false);
       const msg = err.response?.data?.detail || err.message || 'Failed to dispatch email';

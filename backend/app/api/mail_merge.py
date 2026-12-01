@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from bs4 import BeautifulSoup
@@ -21,8 +21,9 @@ from ..models import (
     Template, User,
 )
 from ..gmail.send import send_email
-from ..campaigns.scheduler import blast_pending_sends, send_one_now
+from ..campaigns.scheduler import blast_pending_sends, send_one_now, _sends_today
 from ..campaigns.enroll import _jittered_send_at
+from ..settings_store import resolve_daily_send_cap
 from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
 from ..deliverability import verify_recipients_list, analyze_spam_risk, verify_single_email
 
@@ -380,9 +381,38 @@ def execute_mail_merge(
 
     db.commit()
 
-    # 5. Handle immediate execution vs queue
+    # 5. Safe sending: cap immediate burst to 25 (and remaining daily cap),
+    #    and stagger any remaining emails into the background drip queue.
+    immediate_ids: list[int] = []
+    queued_ids: list[int] = []
+    daily_cap = resolve_daily_send_cap(db)
+
     if payload.send_mode == "immediate" and send_ids:
-        blast_pending_sends(send_ids)
+        sent_today = _sends_today(db)
+        remaining_today = max(0, daily_cap - sent_today)
+        safe_batch = 25
+        immediate_limit = min(safe_batch, remaining_today)
+        immediate_ids = send_ids[:immediate_limit]
+        queued_ids = send_ids[immediate_limit:]
+
+        if queued_ids:
+            queued_rows = db.scalars(
+                select(ScheduledSend).where(ScheduledSend.id.in_(queued_ids))
+            ).all()
+            row_by_id = {r.id: r for r in queued_rows}
+            for idx, sid in enumerate(queued_ids):
+                row = row_by_id.get(sid)
+                if row:
+                    batch_num = idx // safe_batch
+                    pos_in_batch = idx % safe_batch
+                    row.send_at = now + timedelta(
+                        minutes=30 + batch_num * 45,
+                        seconds=pos_in_batch * 15,
+                    )
+            db.commit()
+
+        if immediate_ids:
+            blast_pending_sends(immediate_ids)
 
     return {
         "ok": True,
@@ -390,6 +420,9 @@ def execute_mail_merge(
         "campaign_name": campaign.name,
         "total_recipients": len(payload.recipients),
         "scheduled_sends": len(send_ids),
+        "immediate_count": len(immediate_ids),
+        "queued_count": len(queued_ids),
+        "daily_cap": daily_cap,
         "skipped": skipped_count,
         "send_mode": payload.send_mode,
     }

@@ -250,6 +250,9 @@ export interface MailMergeExecuteResponse {
   campaign_name: string;
   total_recipients: number;
   scheduled_sends: number;
+  immediate_count?: number;
+  queued_count?: number;
+  daily_cap?: number;
   skipped: number;
   send_mode: 'immediate' | 'queue';
 }

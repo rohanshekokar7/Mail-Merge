@@ -287,8 +287,8 @@ def blast_pending_sends(send_ids: list[int]) -> None:
     import threading
 
     def _worker() -> None:
-        lo = settings.SEND_JITTER_MIN_SECONDS
-        hi = settings.SEND_JITTER_MAX_SECONDS
+        lo = max(5, settings.SEND_JITTER_MIN_SECONDS)
+        hi = max(12, settings.SEND_JITTER_MAX_SECONDS)
         total = len(send_ids)
         logger.info("send-all: starting blast of %d sends", total)
         for idx, sid in enumerate(send_ids):
