@@ -158,3 +158,31 @@ def check_gmail_api_ok(refresh_token: str) -> tuple[bool, bool, Optional[str]]:
         return False, False, "Unexpected Gmail API response"
     except Exception as e:
         return False, False, f"Gmail API: {e}"
+
+
+def list_gmail_messages(
+    access_token: str,
+    query: str = "newer_than:14d -in:drafts",
+    max_results: int = 100,
+) -> list[dict]:
+    params = urllib.parse.urlencode({"q": query, "maxResults": max_results})
+    url = f"https://gmail.googleapis.com/gmail/v1/users/me/messages?{params}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {access_token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+            return res.get("messages") or []
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"Gmail API list messages error ({e.code}): {body}") from e
+
+
+def get_gmail_message(access_token: str, msg_id: str) -> dict:
+    url = f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{urllib.parse.quote(msg_id)}?format=full"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {access_token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"Gmail API get message error ({e.code}): {body}") from e

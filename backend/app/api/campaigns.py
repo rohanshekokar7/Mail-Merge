@@ -21,6 +21,7 @@ from ..schemas import (
 )
 from ..campaigns.enroll import enroll_contacts, schedule_first_step_for_unscheduled
 from ..campaigns.scheduler import send_one_now, blast_pending_sends
+from ..gmail.replies import poll_replies_if_stale
 from ..auth_utils import get_current_user_optional
 
 
@@ -475,6 +476,11 @@ def stats(campaign_id: int, db: Session = Depends(get_db)):
     c = db.get(Campaign, campaign_id)
     if not c:
         raise HTTPException(404, "not found")
+
+    try:
+        poll_replies_if_stale(db)
+    except Exception:
+        db.rollback()
 
     enrolled = db.scalar(
         select(func.count(Enrollment.id)).where(Enrollment.campaign_id == campaign_id)

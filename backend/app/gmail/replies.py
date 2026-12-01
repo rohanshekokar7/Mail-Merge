@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import base64
 import email
 import imaplib
+import logging
 import re
+import threading
+import time
 from datetime import datetime, timedelta
 from email.message import Message
 from email.utils import getaddresses
@@ -15,9 +19,14 @@ from ..config import settings
 from ..settings_store import resolve_email_creds
 from ..models import (
     ScheduledSend, Event, EventType, Contact, ContactStage,
-    Enrollment, EnrollmentStatus,
+    Enrollment, EnrollmentStatus, User,
 )
 from ..crm.stages import auto_advance_on_event, _skip_pending_sends
+from .oauth import refresh_access_token, list_gmail_messages, get_gmail_message
+
+logger = logging.getLogger(__name__)
+_poll_lock = threading.Lock()
+_last_poll_ts = 0.0
 
 
 _MSGID_RE = re.compile(r"<[^<>\s]+>")
@@ -120,25 +129,38 @@ def _from_email(msg: Message) -> str:
     return (addrs[0][1] or "").lower()
 
 
-def _is_bounce_message(msg: Message, from_addr: str, subject: str, body: str) -> bool:
+def _is_bounce_parts(
+    raw_from: str,
+    from_addr: str,
+    subject: str,
+    body: str,
+    has_delivery_status: bool = False,
+) -> bool:
     """Heuristically detect a non-delivery report (bounce) vs a genuine reply."""
-    raw_from = " ".join(msg.get_all("From", []) or [])
     if _BOUNCE_FROM_RE.search(raw_from) or _BOUNCE_FROM_RE.search(from_addr or ""):
         return True
-    # Standard DSN MIME structure (RFC 3464): multipart/report with a
-    # message/delivery-status part.
-    if (msg.get_content_type() or "").lower() == "multipart/report":
-        if "delivery-status" in (msg.get_param("report-type") or "").lower():
-            return True
-    if msg.is_multipart():
-        for part in msg.walk():
-            if part.get_content_type() == "message/delivery-status":
-                return True
+    if has_delivery_status:
+        return True
     if subject and _BOUNCE_SUBJECT_RE.search(subject):
         return True
     if body and _BOUNCE_BODY_RE.search(body):
         return True
     return False
+
+
+def _is_bounce_message(msg: Message, from_addr: str, subject: str, body: str) -> bool:
+    """Heuristically detect a non-delivery report (bounce) vs a genuine reply."""
+    raw_from = " ".join(msg.get_all("From", []) or [])
+    has_dsn = False
+    if (msg.get_content_type() or "").lower() == "multipart/report":
+        if "delivery-status" in (msg.get_param("report-type") or "").lower():
+            has_dsn = True
+    if not has_dsn and msg.is_multipart():
+        for part in msg.walk():
+            if part.get_content_type() == "message/delivery-status":
+                has_dsn = True
+                break
+    return _is_bounce_parts(raw_from, from_addr, subject, body, has_delivery_status=has_dsn)
 
 
 def _unsubscribe_contact(db: Session, contact: Contact, send: ScheduledSend, source: str) -> None:
@@ -163,7 +185,193 @@ def _unsubscribe_contact(db: Session, contact: Contact, send: ScheduledSend, sou
         _skip_pending_sends(db, enr.id, "unsubscribed")
 
 
-def poll_replies(db: Session) -> int:
+def _record_inbound_message(
+    db: Session,
+    send: ScheduledSend,
+    inbound_msgid: str,
+    from_addr: str,
+    in_reply_to: str | None,
+    subject: str,
+    body_text: str,
+    is_bounce: bool,
+    alt_msgids: tuple[str, ...] = (),
+) -> int:
+    enrollment = send.enrollment
+    contact = enrollment.contact
+    known_ids = {m for m in (inbound_msgid, *alt_msgids) if m}
+
+    for ev in db.scalars(
+        select(Event).where(
+            Event.contact_id == contact.id,
+            Event.type.in_([EventType.replied, EventType.bounced]),
+        )
+    ).all():
+        stored_id = (ev.data or {}).get("gmail_message_id")
+        if stored_id and stored_id in known_ids:
+            return 0
+
+    if is_bounce:
+        db.add(Event(
+            contact_id=contact.id,
+            send_id=send.id,
+            type=EventType.bounced,
+            data={
+                "gmail_message_id": inbound_msgid,
+                "in_reply_to": in_reply_to,
+                "from": from_addr,
+                "subject": subject[:200],
+            },
+        ))
+        _unsubscribe_contact(db, contact, send, source="bounce")
+        return 1
+
+    new_text = _strip_quoted_reply(body_text or "")
+    snippet = (new_text or body_text or "").strip().replace("\n", " ")[:200]
+
+    db.add(Event(
+        contact_id=contact.id,
+        send_id=send.id,
+        type=EventType.replied,
+        data={
+            "gmail_message_id": inbound_msgid,
+            "in_reply_to": in_reply_to,
+            "from": from_addr,
+            "snippet": snippet,
+        },
+    ))
+
+    auto_advance_on_event(db, contact, EventType.replied, enrollment=enrollment)
+
+    keyword = settings.UNSUBSCRIBE_KEYWORD.lower().strip()
+    unsub_match = any(
+        ln.strip().lower() == keyword
+        for ln in (new_text or "").splitlines()
+    )
+    if unsub_match:
+        _unsubscribe_contact(db, contact, send, source="reply_keyword")
+
+    return 1
+
+
+def _decode_b64url(data: str) -> str:
+    if not data:
+        return ""
+    padded = data + "=" * (-len(data) % 4)
+    try:
+        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+
+
+def _extract_gmail_body(payload: dict) -> tuple[str, bool]:
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+    has_dsn = False
+
+    def _walk(part: dict) -> None:
+        nonlocal has_dsn
+        mime = (part.get("mimeType") or "").lower()
+        if mime == "message/delivery-status":
+            has_dsn = True
+        if mime == "multipart/report":
+            has_dsn = True
+        body_data = (part.get("body") or {}).get("data") or ""
+        if mime == "text/plain" and body_data:
+            plain_parts.append(_decode_b64url(body_data))
+        elif mime == "text/html" and body_data:
+            html_parts.append(_decode_b64url(body_data))
+        for sub in part.get("parts") or []:
+            _walk(sub)
+
+    _walk(payload or {})
+    if plain_parts:
+        return "\n".join(p for p in plain_parts if p), has_dsn
+    if html_parts:
+        return _strip_html("\n".join(p for p in html_parts if p)), has_dsn
+    return "", has_dsn
+
+
+def _poll_gmail_api_user(db: Session, user: User) -> int:
+    if not user.google_refresh_token:
+        return 0
+    access_token = refresh_access_token(user.google_refresh_token)
+    messages = list_gmail_messages(access_token, query="newer_than:14d -in:drafts", max_results=100)
+    if not messages:
+        return 0
+
+    thread_ids = {m.get("threadId") for m in messages if m.get("threadId")}
+    if not thread_ids:
+        return 0
+
+    sends = db.scalars(
+        select(ScheduledSend).where(ScheduledSend.gmail_thread_id.in_(thread_ids))
+    ).all()
+    if not sends:
+        return 0
+
+    thread_to_send: dict[str, ScheduledSend] = {}
+    known_sent_ids: set[str] = set()
+    for s in sends:
+        if s.gmail_message_id:
+            known_sent_ids.add(s.gmail_message_id)
+        if s.gmail_thread_id:
+            prev = thread_to_send.get(s.gmail_thread_id)
+            if prev is None or ((s.sent_at or datetime.min) > (prev.sent_at or datetime.min)):
+                thread_to_send[s.gmail_thread_id] = s
+
+    my_email = (user.email or "").strip().lower()
+    count = 0
+
+    for m in messages:
+        msg_id = m.get("id") or ""
+        thread_id = m.get("threadId") or ""
+        send = thread_to_send.get(thread_id)
+        if not send or not msg_id or msg_id in known_sent_ids:
+            continue
+
+        try:
+            full = get_gmail_message(access_token, msg_id)
+        except Exception as e:
+            logger.warning("Failed to fetch Gmail message %s: %s", msg_id, e)
+            continue
+
+        payload = full.get("payload") or {}
+        headers_map: dict[str, str] = {}
+        for h in payload.get("headers") or []:
+            name = (h.get("name") or "").lower()
+            if name and name not in headers_map:
+                headers_map[name] = h.get("value") or ""
+
+        raw_from = headers_map.get("from", "")
+        addrs = getaddresses([raw_from]) if raw_from else []
+        from_addr = (addrs[0][1] or "").lower() if addrs else ""
+        if from_addr and my_email and from_addr == my_email:
+            continue
+
+        rfc_msgid = headers_map.get("message-id", "").strip()
+        in_reply_to = headers_map.get("in-reply-to")
+        subject = headers_map.get("subject", "").strip()
+        body_text, has_dsn = _extract_gmail_body(payload)
+        if not body_text:
+            body_text = full.get("snippet") or ""
+
+        is_bounce = _is_bounce_parts(raw_from, from_addr, subject, body_text, has_delivery_status=has_dsn)
+        count += _record_inbound_message(
+            db=db,
+            send=send,
+            inbound_msgid=msg_id,
+            from_addr=from_addr,
+            in_reply_to=in_reply_to,
+            subject=subject,
+            body_text=body_text,
+            is_bounce=is_bounce,
+            alt_msgids=(rfc_msgid,) if rfc_msgid else (),
+        )
+
+    return count
+
+
+def _poll_imap(db: Session) -> int:
     creds = resolve_email_creds(db)
     imap_username = creds["imap_username"]
     imap_password = creds["imap_password"]
@@ -237,7 +445,6 @@ def poll_replies(db: Session) -> int:
                 )
             ).all()
             if not sends:
-                # Also try thread_id match (we stored msg-id there too)
                 sends = db.scalars(
                     select(ScheduledSend).where(
                         ScheduledSend.gmail_thread_id.in_(referenced_ids)
@@ -247,77 +454,19 @@ def poll_replies(db: Session) -> int:
                 continue
 
             send = sends[0]
-            enrollment = send.enrollment
-            contact = enrollment.contact
-
             body_text = _extract_body(msg)
             subject = (msg.get("Subject") or "").strip()
             is_bounce = _is_bounce_message(msg, from_addr, subject, body_text)
-            event_type = EventType.bounced if is_bounce else EventType.replied
-
-            # Skip if we've already recorded this exact inbound message — under
-            # either type, so a message stored as a reply before this rollout (or
-            # before the reclassify backfill ran) isn't re-recorded as a bounce.
-            already = False
-            for ev in db.scalars(
-                select(Event).where(
-                    Event.contact_id == contact.id,
-                    Event.type.in_([EventType.replied, EventType.bounced]),
-                )
-            ).all():
-                if (ev.data or {}).get("gmail_message_id") == inbound_msgid:
-                    already = True
-                    break
-            if already:
-                continue
-
-            if is_bounce:
-                # A non-delivery report: tag as a bounce and unsubscribe the dead
-                # address rather than treating it as a reply.
-                db.add(Event(
-                    contact_id=contact.id,
-                    send_id=send.id,
-                    type=EventType.bounced,
-                    data={
-                        "gmail_message_id": inbound_msgid,
-                        "in_reply_to": in_reply_to,
-                        "from": from_addr,
-                        "subject": subject[:200],
-                    },
-                ))
-                _unsubscribe_contact(db, contact, send, source="bounce")
-                count += 1
-                continue
-
-            new_text = _strip_quoted_reply(body_text or "")
-            snippet = (new_text or body_text or "").strip().replace("\n", " ")[:200]
-
-            db.add(Event(
-                contact_id=contact.id,
-                send_id=send.id,
-                type=EventType.replied,
-                data={
-                    "gmail_message_id": inbound_msgid,
-                    "in_reply_to": in_reply_to,
-                    "from": from_addr,
-                    "snippet": snippet,
-                },
-            ))
-
-            auto_advance_on_event(db, contact, EventType.replied, enrollment=enrollment)
-
-            # Only flag as unsubscribe when the keyword is the entire content of a
-            # line in the *new* reply text (after quote stripping). Substring matches
-            # in the quoted original (e.g. our own footer) don't count.
-            keyword = settings.UNSUBSCRIBE_KEYWORD.lower().strip()
-            unsub_match = any(
-                ln.strip().lower() == keyword
-                for ln in (new_text or "").splitlines()
+            count += _record_inbound_message(
+                db=db,
+                send=send,
+                inbound_msgid=inbound_msgid,
+                from_addr=from_addr,
+                in_reply_to=in_reply_to,
+                subject=subject,
+                body_text=body_text,
+                is_bounce=is_bounce,
             )
-            if unsub_match:
-                _unsubscribe_contact(db, contact, send, source="reply_keyword")
-
-            count += 1
 
         db.commit()
         return count
@@ -329,3 +478,38 @@ def poll_replies(db: Session) -> int:
                 imap.shutdown()
             except Exception:
                 pass
+
+
+def poll_replies(db: Session) -> int:
+    total = 0
+    oauth_users = db.scalars(
+        select(User).where(User.google_refresh_token.isnot(None), User.is_active == True)
+    ).all()
+    for user in oauth_users:
+        try:
+            n = _poll_gmail_api_user(db, user)
+            if n:
+                db.commit()
+                total += n
+        except Exception as e:
+            db.rollback()
+            logger.warning("Gmail API reply poll failed for user %s: %s", user.email, e)
+
+    total += _poll_imap(db)
+    return total
+
+
+def poll_replies_if_stale(db: Session, min_interval_seconds: int = 20) -> int:
+    global _last_poll_ts
+    now = time.monotonic()
+    if now - _last_poll_ts < min_interval_seconds:
+        return 0
+    if not _poll_lock.acquire(blocking=False):
+        return 0
+    try:
+        if time.monotonic() - _last_poll_ts < min_interval_seconds:
+            return 0
+        _last_poll_ts = time.monotonic()
+        return poll_replies(db)
+    finally:
+        _poll_lock.release()

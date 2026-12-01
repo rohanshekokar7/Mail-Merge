@@ -321,7 +321,7 @@ def poll_replies_job() -> None:
 def build_scheduler() -> BackgroundScheduler:
     scheduler = BackgroundScheduler(timezone="UTC")
     scheduler.add_job(tick_send_queue, "interval", minutes=1, id="tick_send_queue", max_instances=1, coalesce=True)
-    scheduler.add_job(poll_replies_job, "interval", minutes=5, id="poll_replies", max_instances=1, coalesce=True)
+    scheduler.add_job(poll_replies_job, "interval", minutes=1, id="poll_replies", max_instances=1, coalesce=True)
     scheduler.add_job(
         backup_job,
         "cron",
