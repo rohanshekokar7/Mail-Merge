@@ -81,8 +81,8 @@ export default function MailMerge() {
   const [recipients, setRecipients] = useState<RecipientRow[]>([]);
   const [availableTags, setAvailableTags] = useState<string[]>(['name', 'email']);
   const [showCsvPreview, setShowCsvPreview] = useState(true);
-  const [showCc, setShowCc] = useState(false);
-  const [showBcc, setShowBcc] = useState(false);
+  const [showCc, setShowCc] = useState(true);
+  const [showBcc, setShowBcc] = useState(true);
   const [ccEmails, setCcEmails] = useState('');
   const [bccEmails, setBccEmails] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
