@@ -267,6 +267,30 @@ def send_all_now(campaign_id: int, db: Session = Depends(get_db)):
     return {"queued": len(send_ids)}
 
 
+@router.post("/{campaign_id}/sends/send-safe-batch")
+def send_safe_batch_now(campaign_id: int, limit: int = 25, db: Session = Depends(get_db)):
+    """Safely send up to `limit` (max 25) pending emails right now with 5-12s delays."""
+    c = db.get(Campaign, campaign_id)
+    if not c:
+        raise HTTPException(404, "campaign not found")
+    safe_limit = max(1, min(limit, 25))
+    rows = db.scalars(
+        select(ScheduledSend)
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .where(
+            Enrollment.campaign_id == campaign_id,
+            ScheduledSend.status == SendStatus.pending,
+        )
+        .order_by(ScheduledSend.send_at.asc())
+        .limit(safe_limit)
+    ).all()
+    send_ids = [s.id for s in rows]
+    if not send_ids:
+        return {"queued": 0}
+    blast_pending_sends(send_ids)
+    return {"queued": len(send_ids)}
+
+
 @router.get("/{campaign_id}/upcoming")
 def upcoming(campaign_id: int, limit: int = 20, db: Session = Depends(get_db)):
     c = db.get(Campaign, campaign_id)

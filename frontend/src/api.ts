@@ -352,6 +352,13 @@ export const getMailMergeEstimate = (count: number) =>
     })
     .then((r) => r.data);
 
+export const sendSafeBatchNow = (campaignId: number, limit = 25) =>
+  http
+    .post<{ queued: number }>(`/api/campaigns/${campaignId}/sends/send-safe-batch`, null, {
+      params: { limit },
+    })
+    .then((r) => r.data);
+
 // Deliverability & Verification
 export const verifyRecipients = (recipients: Array<{ email: string; name?: string | null; custom_fields?: Record<string, unknown> }>) =>
   http

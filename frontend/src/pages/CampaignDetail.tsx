@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, useNavigate } from 'react-router-dom';
-import { getCampaign, getCampaignStats, getRecipientTimeline, listRecipients } from '../api';
+import { getCampaign, getCampaignStats, getRecipientTimeline, listRecipients, sendSafeBatchNow } from '../api';
 import StatCard from '../components/StatCard';
 import Spinner from '../components/Spinner';
 import type { RecipientStage } from '../types';
@@ -211,7 +211,10 @@ function RecipientsSection({ campaignId }: { campaignId: number }) {
 export default function CampaignDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const campaignId = Number(id);
+  const [batchSending, setBatchSending] = useState(false);
+  const [batchMsg, setBatchMsg] = useState<string | null>(null);
 
   const { data: campaign, isLoading } = useQuery({
     queryKey: ['campaign', campaignId],
@@ -254,6 +257,37 @@ export default function CampaignDetail() {
           <h1 className="text-2xl font-semibold text-gray-900">{campaign.name}</h1>
           <div className="text-xs text-gray-500 mt-1">Status: {campaign.status}</div>
         </div>
+
+        {csvTotal > sentCount && (
+          <div className="flex flex-col items-end gap-1.5">
+            <button
+              type="button"
+              disabled={batchSending}
+              onClick={async () => {
+                setBatchSending(true);
+                setBatchMsg(null);
+                try {
+                  const res = await sendSafeBatchNow(campaignId, 25);
+                  setBatchMsg(
+                    res.queued > 0
+                      ? `Sending next ${res.queued} emails now (5–12s apart)...`
+                      : 'No pending emails left to send.'
+                  );
+                  queryClient.invalidateQueries({ queryKey: ['campaign-stats', campaignId] });
+                  queryClient.invalidateQueries({ queryKey: ['campaign-recipients', campaignId] });
+                } catch (err: any) {
+                  setBatchMsg(err?.response?.data?.detail || 'Failed to start batch send.');
+                } finally {
+                  setBatchSending(false);
+                }
+              }}
+              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+            >
+              {batchSending ? 'Starting batch...' : 'Send Next 25 Now'}
+            </button>
+            {batchMsg && <span className="text-[11px] text-emerald-700 font-medium">{batchMsg}</span>}
+          </div>
+        )}
       </div>
 
       {/* Core Mail Merge Metrics */}
