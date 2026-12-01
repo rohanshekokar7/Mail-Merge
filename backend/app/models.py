@@ -124,6 +124,10 @@ class User(Base):
     smtp_use_tls: Mapped[Optional[bool]] = mapped_column(Boolean, default=True)
     sender_name: Mapped[Optional[str]] = mapped_column(String(255))
 
+    # Google OAuth2 / Gmail API tokens (send & receive over HTTPS)
+    google_refresh_token: Mapped[Optional[str]] = mapped_column(String(512))
+    google_access_token: Mapped[Optional[str]] = mapped_column(String(1024))
+
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 

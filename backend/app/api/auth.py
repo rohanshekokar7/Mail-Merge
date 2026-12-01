@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import logging
+import os
+import secrets
+import urllib.parse
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..db import get_db
 from ..models import User, UserRole
 from ..auth_utils import (
@@ -19,6 +24,11 @@ from ..auth_utils import (
     resolve_user_sending_creds,
 )
 from ..gmail.auth import connection_ok
+from ..gmail.oauth import (
+    build_google_auth_url,
+    check_gmail_api_ok,
+    exchange_google_code,
+)
 from ..gmail.send import send_email
 
 logger = logging.getLogger("app")
@@ -77,6 +87,7 @@ def _serialize_user(user: User) -> dict:
         "smtp_port": user.smtp_port,
         "smtp_username": user.smtp_username or user.email,
         "smtp_password_set": bool(user.smtp_password),
+        "google_connected": bool(user.google_refresh_token),
         "created_at": user.created_at.isoformat() if user.created_at else "",
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
     }
@@ -194,7 +205,10 @@ def email_status(
     db: Session = Depends(get_db),
 ):
     creds = resolve_user_sending_creds(db, current_user)
-    smtp_ok, imap_ok, error = connection_ok(db, creds=creds)
+    if current_user.google_refresh_token:
+        smtp_ok, imap_ok, error = check_gmail_api_ok(current_user.google_refresh_token)
+    else:
+        smtp_ok, imap_ok, error = connection_ok(db, creds=creds)
     return {
         "smtp_ok": smtp_ok,
         "imap_ok": imap_ok,
@@ -204,6 +218,7 @@ def email_status(
         "smtp_host": creds["smtp_host"],
         "smtp_port": creds["smtp_port"],
         "smtp_password_set": bool(creds.get("smtp_password")),
+        "google_connected": bool(current_user.google_refresh_token),
     }
 
 
@@ -213,14 +228,110 @@ def email_test(
     db: Session = Depends(get_db),
 ):
     creds = resolve_user_sending_creds(db, current_user)
-    smtp_ok, imap_ok, error = connection_ok(db, creds=creds)
+    if current_user.google_refresh_token:
+        smtp_ok, imap_ok, error = check_gmail_api_ok(current_user.google_refresh_token)
+    else:
+        smtp_ok, imap_ok, error = connection_ok(db, creds=creds)
     return {
         "smtp_ok": smtp_ok,
         "imap_ok": imap_ok,
         "error": error,
         "sender_email": creds["sender_email"],
         "sender_name": creds["sender_name"],
+        "google_connected": bool(current_user.google_refresh_token),
     }
+
+
+def _default_frontend_origin() -> str:
+    env_front = (os.getenv("FRONTEND_URL") or "").split(",")[0].strip().rstrip("/")
+    if env_front:
+        return env_front
+    base = settings.BASE_URL.rstrip("/")
+    if "localhost:8000" in base:
+        return "http://localhost:5173"
+    return base
+
+
+def _google_redirect_uri(request: Request) -> str:
+    base = settings.BASE_URL.rstrip("/")
+    if not base or "localhost:8000" in base:
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+        if host:
+            base = f"{proto}://{host}"
+    return f"{base}/api/auth/google/callback"
+
+
+@router.get("/google/login")
+def google_login(
+    request: Request,
+    frontend_origin: Optional[str] = None,
+):
+    redirect_uri = _google_redirect_uri(request)
+    origin = (frontend_origin or _default_frontend_origin()).rstrip("/")
+    state = urllib.parse.quote(origin, safe="")
+    try:
+        auth_url = build_google_auth_url(redirect_uri=redirect_uri, state=state)
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return RedirectResponse(url=auth_url)
+
+
+@router.get("/google/callback")
+def google_callback(
+    request: Request,
+    code: Optional[str] = None,
+    error: Optional[str] = None,
+    state: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    frontend_origin = urllib.parse.unquote(state) if state else _default_frontend_origin()
+    if error or not code:
+        err_msg = urllib.parse.quote(error or "Google sign-in was cancelled.")
+        return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+
+    redirect_uri = _google_redirect_uri(request)
+    try:
+        info = exchange_google_code(code=code, redirect_uri=redirect_uri)
+    except Exception as e:
+        logger.error("Google OAuth callback error: %s", e)
+        err_msg = urllib.parse.quote(str(e))
+        return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+
+    email = info["email"]
+    if not email:
+        err_msg = urllib.parse.quote("Google account did not return an email address.")
+        return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+
+    user = db.scalar(select(User).where(User.email == email))
+    if not user:
+        h, s = hash_password(secrets.token_urlsafe(24))
+        user = User(
+            email=email,
+            name=info.get("name") or email.split("@")[0],
+            hashed_password=h,
+            salt=s,
+            role=UserRole.user,
+            is_active=True,
+            sender_name=info.get("name") or email.split("@")[0],
+        )
+        db.add(user)
+        db.flush()
+
+    if not user.is_active:
+        err_msg = urllib.parse.quote("This account has been deactivated by an administrator.")
+        return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+
+    if info.get("refresh_token"):
+        user.google_refresh_token = info["refresh_token"]
+    if info.get("access_token"):
+        user.google_access_token = info["access_token"]
+    user.last_login_at = datetime.utcnow()
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(user.id)
+    return RedirectResponse(url=f"{frontend_origin}/login?google_token={urllib.parse.quote(token)}")
 
 
 class SendTestRequest(BaseModel):

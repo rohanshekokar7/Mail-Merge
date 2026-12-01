@@ -21,6 +21,8 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("campaigns", "thread_emails", "BOOLEAN NOT NULL DEFAULT 0"),
     ("campaigns", "user_id", "INTEGER"),
     ("scheduled_sends", "sent_subject", "TEXT"),
+    ("users", "google_refresh_token", "VARCHAR(512)"),
+    ("users", "google_access_token", "VARCHAR(1024)"),
 ]
 
 

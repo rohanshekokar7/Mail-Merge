@@ -174,6 +174,7 @@ export type EmailStatus = {
   imap_ok: boolean;
   error: string | null;
   sender_email: string;
+  google_connected?: boolean;
 };
 
 export interface Settings {
@@ -318,6 +319,7 @@ export interface User {
   smtp_port?: number | null;
   smtp_username?: string | null;
   smtp_password_set: boolean;
+  google_connected?: boolean;
   created_at: string;
   last_login_at?: string | null;
 }

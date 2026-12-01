@@ -9,6 +9,7 @@ from email.utils import formataddr, make_msgid
 
 from ..db import SessionLocal
 from ..settings_store import resolve_email_creds
+from .oauth import send_via_gmail_api
 
 
 class _IPv4SMTP(smtplib.SMTP):
@@ -88,6 +89,16 @@ def send_email(
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = references or in_reply_to
+
+    # Prefer Gmail API over HTTPS when user connected via Google OAuth
+    if creds.get("google_refresh_token"):
+        if bcc_list:
+            msg["Bcc"] = ", ".join(bcc_list)
+        gmail_id, thread_id = send_via_gmail_api(
+            creds["google_refresh_token"],
+            msg.as_bytes(),
+        )
+        return gmail_id or msg_id, thread_id or msg_id
 
     all_recipients = [to_email] + cc_list + bcc_list
 

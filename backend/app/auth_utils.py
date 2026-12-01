@@ -159,6 +159,7 @@ def resolve_user_sending_creds(db: Session, user: Optional[User]) -> dict:
         "imap_port": sys_creds.get("imap_port", 993),
         "imap_username": smtp_username,
         "imap_password": smtp_password,
+        "google_refresh_token": user.google_refresh_token,
     }
 
 

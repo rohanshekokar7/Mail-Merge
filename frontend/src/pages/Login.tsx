@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { loginUser } from '../api';
+import { loginUser, getMyProfile } from '../api';
 
 export default function Login() {
   const { login } = useAuth();
@@ -15,6 +15,40 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null);
 
   const from = (location.state as any)?.from?.pathname || '/';
+  const apiBase = import.meta.env.VITE_API_BASE || '';
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const googleToken = params.get('google_token');
+    const googleError = params.get('google_error');
+
+    if (googleError) {
+      setError(googleError);
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
+
+    if (googleToken) {
+      setLoading(true);
+      localStorage.setItem('auth_token', googleToken);
+      getMyProfile()
+        .then((userProfile) => {
+          login(googleToken, userProfile);
+          window.history.replaceState({}, document.title, window.location.pathname);
+          navigate(from, { replace: true });
+        })
+        .catch(() => {
+          localStorage.removeItem('auth_token');
+          setError('Google sign-in succeeded, but failed to load profile. Please try again.');
+          setLoading(false);
+        });
+    }
+  }, [from, login, navigate]);
+
+  const handleGoogleLogin = () => {
+    const origin = encodeURIComponent(window.location.origin);
+    window.location.href = `${apiBase}/api/auth/google/login?frontend_origin=${origin}`;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,6 +185,28 @@ export default function Login() {
               {loading ? 'Processing...' : 'Sign In & Access'}
             </button>
           </form>
+
+          {/* Divider + Sign in with Google */}
+          <div className="my-5 flex items-center gap-3">
+            <div className="flex-1 h-px bg-slate-200" />
+            <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">or</span>
+            <div className="flex-1 h-px bg-slate-200" />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGoogleLogin}
+            disabled={loading}
+            className="w-full py-2.5 px-4 text-sm font-semibold rounded-md text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 transition-colors shadow-xs flex items-center justify-center gap-2.5 cursor-pointer"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24">
+              <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z" />
+              <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z" />
+              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z" />
+            </svg>
+            <span>Sign in with Google</span>
+          </button>
         </div>
       </div>
     </div>

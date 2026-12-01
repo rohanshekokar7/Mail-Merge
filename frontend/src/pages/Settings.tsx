@@ -460,11 +460,19 @@ export default function Settings() {
               </span>
             </div>
             <div className="flex items-center justify-between px-4 py-2 text-sm">
-              <span className="text-gray-700">SMTP (sending)</span>
+              <span className="text-gray-700">Connection method</span>
+              <span className="text-xs font-medium text-gray-700">
+                {user?.google_connected || emailStatus.google_connected
+                  ? 'Google OAuth (Gmail API)'
+                  : 'SMTP / IMAP (App Password)'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between px-4 py-2 text-sm">
+              <span className="text-gray-700">SMTP / Sending</span>
               <StatusPill ok={emailStatus.smtp_ok} />
             </div>
             <div className="flex items-center justify-between px-4 py-2 text-sm">
-              <span className="text-gray-700">IMAP (receiving)</span>
+              <span className="text-gray-700">IMAP / Receiving</span>
               <StatusPill ok={emailStatus.imap_ok} />
             </div>
           </div>
@@ -473,6 +481,25 @@ export default function Settings() {
             <Spinner /> Checking connection...
           </div>
         )}
+
+        <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md">
+          <div className="text-xs text-slate-600">
+            {user?.google_connected || emailStatus?.google_connected
+              ? 'Your Gmail is connected via Google OAuth (HTTPS). No App Password needed.'
+              : 'Connect with Google OAuth to send via Gmail API without an App Password.'}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const apiBase = import.meta.env.VITE_API_BASE || '';
+              const origin = encodeURIComponent(window.location.origin);
+              window.location.href = `${apiBase}/api/auth/google/login?frontend_origin=${origin}`;
+            }}
+            className="shrink-0 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold rounded-md shadow-2xs cursor-pointer"
+          >
+            {user?.google_connected || emailStatus?.google_connected ? 'Reconnect Google' : 'Connect Google'}
+          </button>
+        </div>
 
         {isLoading ? (
           <div className="flex items-center gap-2 text-sm text-gray-500">
