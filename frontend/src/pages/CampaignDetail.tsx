@@ -234,7 +234,7 @@ export default function CampaignDetail() {
     );
   }
 
-  const csvTotal = stats?.recipients ?? 0;
+  const csvTotal = stats?.recipients || stats?.enrolled || 0;
   const sentCount = stats?.sent ?? 0;
   const seenCount = stats?.unique_opens ?? 0;
   const repliedCount = stats?.unique_replies ?? 0;
