@@ -148,7 +148,7 @@ export default function GmailComposer({
   };
 
   return (
-    <div className="space-y-2 p-3">
+    <div className="flex flex-col flex-1 h-full min-h-0 gap-2 p-3">
       {/* Clean Top Header & Simple Toolbar */}
       <div className="flex items-center justify-between pb-1">
         <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
@@ -235,24 +235,22 @@ export default function GmailComposer({
       </div>
 
       {/* Editor Body */}
-      <div className="border border-slate-200 rounded-xl bg-white focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-400 overflow-hidden transition-all">
+      <div className="flex-1 flex flex-col min-h-0 border border-slate-200 rounded-xl bg-white focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-400 overflow-hidden transition-all">
         {format === 'plaintext' ? (
           <textarea
-            rows={12}
             value={value}
             onFocus={onFocus}
             onChange={(e) => onChange(e.target.value)}
             placeholder={placeholder}
-            className="w-full p-3 font-sans text-xs text-slate-800 leading-relaxed outline-none border-none resize-y min-h-[260px] bg-white"
+            className="w-full flex-1 h-full p-3 font-sans text-xs text-slate-800 leading-relaxed outline-none border-none resize-none min-h-[260px] bg-white overflow-y-auto"
           />
         ) : isCodeView ? (
           <textarea
-            rows={12}
             value={value}
             onFocus={onFocus}
             onChange={(e) => onChange(e.target.value)}
             placeholder="<p>Write your email HTML here...</p>"
-            className="w-full p-3 font-mono text-xs text-slate-800 leading-relaxed outline-none border-none bg-slate-50/50 resize-y min-h-[260px]"
+            className="w-full flex-1 h-full p-3 font-mono text-xs text-slate-800 leading-relaxed outline-none border-none bg-slate-50/50 resize-none min-h-[260px] overflow-y-auto"
           />
         ) : (
           <div
@@ -268,7 +266,7 @@ export default function GmailComposer({
             onKeyUp={saveSelection}
             onMouseUp={saveSelection}
             onInput={handleInput}
-            className="gmail-editor-content p-3.5 outline-none text-slate-800 text-[14px] leading-relaxed min-h-[260px] select-text bg-white"
+            className="gmail-editor-content flex-1 h-full p-3.5 outline-none text-slate-800 text-[14px] leading-relaxed min-h-[260px] overflow-y-auto select-text bg-white"
           />
         )}
       </div>
