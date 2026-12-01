@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import re
 import smtplib
+import socket
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr, make_msgid
 
 from ..db import SessionLocal
 from ..settings_store import resolve_email_creds
+
+
+class _IPv4SMTP(smtplib.SMTP):
+    def _get_socket(self, host, port, timeout):
+        addr = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+        return socket.create_connection((addr, port), timeout, self.source_address)
 
 
 def _html_to_text(html: str) -> str:
@@ -84,7 +91,7 @@ def send_email(
 
     all_recipients = [to_email] + cc_list + bcc_list
 
-    smtp = smtplib.SMTP(creds["smtp_host"], creds["smtp_port"], timeout=30)
+    smtp = _IPv4SMTP(creds["smtp_host"], creds["smtp_port"], timeout=30)
     try:
         smtp.ehlo()
         if creds["smtp_use_tls"]:
