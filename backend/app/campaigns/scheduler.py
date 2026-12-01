@@ -161,6 +161,7 @@ def tick_send_queue() -> None:
                     creds=user_creds,
                     cc=cf.get("_cc"),
                     bcc=cf.get("_bcc"),
+                    attachments=campaign.attachments or None,
                 )
                 s.gmail_message_id = msg_id
                 s.gmail_thread_id = thread_id
@@ -247,6 +248,7 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
             creds=user_creds,
             cc=cf.get("_cc"),
             bcc=cf.get("_bcc"),
+            attachments=campaign.attachments or None,
         )
         s.gmail_message_id = msg_id
         s.gmail_thread_id = thread_id

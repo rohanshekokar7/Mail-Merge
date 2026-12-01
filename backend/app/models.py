@@ -145,6 +145,7 @@ class Campaign(Base):
     # first message (In-Reply-To/References headers + reused "Re:" subject) so the
     # whole sequence lands in one conversation thread.
     thread_emails: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    attachments: Mapped[Optional[list]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     user: Mapped[Optional["User"]] = relationship(back_populates="campaigns")

@@ -222,12 +222,19 @@ export interface MailMergePreviewResponse {
   error?: string | null;
 }
 
+export interface MailMergeAttachment {
+  filename: string;
+  content_type: string;
+  content_b64: string;
+}
+
 export interface MailMergeTestRequest {
   test_email: string;
   subject_template: string;
   body_template: string;
   format?: 'html' | 'plaintext';
   recipient_data?: Record<string, unknown>;
+  attachments?: MailMergeAttachment[];
 }
 
 export interface MailMergeExecuteRequest {
@@ -242,6 +249,7 @@ export interface MailMergeExecuteRequest {
   filter_invalid?: boolean;
   cc?: string;
   bcc?: string;
+  attachments?: MailMergeAttachment[];
 }
 
 export interface MailMergeExecuteResponse {

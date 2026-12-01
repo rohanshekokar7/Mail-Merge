@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import base64
 import re
 import smtplib
 import socket
+from email import encoders
+from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr, make_msgid
@@ -43,6 +46,7 @@ def send_email(
     creds: dict | None = None,
     cc: list[str] | str | None = None,
     bcc: list[str] | str | None = None,
+    attachments: list[dict] | None = None,
 ) -> tuple[str, str]:
     """Send an email via SMTP.
 
@@ -65,11 +69,29 @@ def send_email(
 
     fmt = (format or "html").lower()
     if fmt == "plaintext":
-        msg = MIMEText(body, "plain", "utf-8")
+        body_part = MIMEText(body, "plain", "utf-8")
     else:
-        msg = MIMEMultipart("alternative")
-        msg.attach(MIMEText(_html_to_text(body), "plain", "utf-8"))
-        msg.attach(MIMEText(body, "html", "utf-8"))
+        body_part = MIMEMultipart("alternative")
+        body_part.attach(MIMEText(_html_to_text(body), "plain", "utf-8"))
+        body_part.attach(MIMEText(body, "html", "utf-8"))
+
+    valid_attachments = [a for a in (attachments or []) if isinstance(a, dict) and a.get("content_b64")]
+    if valid_attachments:
+        msg = MIMEMultipart("mixed")
+        msg.attach(body_part)
+        for att in valid_attachments:
+            filename = str(att.get("filename") or "attachment")
+            ctype = str(att.get("content_type") or "application/octet-stream")
+            maintype, _, subtype = ctype.partition("/")
+            if not maintype or not subtype:
+                maintype, subtype = "application", "octet-stream"
+            part = MIMEBase(maintype, subtype)
+            part.set_payload(base64.b64decode(att["content_b64"]))
+            encoders.encode_base64(part)
+            part.add_header("Content-Disposition", "attachment", filename=filename)
+            msg.attach(part)
+    else:
+        msg = body_part
 
     cc_list = _parse_addr_list(cc)
     bcc_list = _parse_addr_list(bcc)

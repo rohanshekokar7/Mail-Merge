@@ -108,6 +108,52 @@ export default function MailMerge() {
     return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   });
   const sendMenuRef = useRef<HTMLDivElement>(null);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const [attachments, setAttachments] = useState<
+    Array<{ filename: string; content_type: string; content_b64: string; size: number }>
+  >([]);
+
+  const handleAttachmentFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const maxTotal = 15 * 1024 * 1024;
+    let currentSize = attachments.reduce((acc, a) => acc + a.size, 0);
+    const added: Array<{ filename: string; content_type: string; content_b64: string; size: number }> = [];
+
+    for (const file of Array.from(files)) {
+      if (currentSize + file.size > maxTotal) {
+        setToast({
+          message: 'Total attachment size cannot exceed 15 MB.',
+          type: 'error',
+        });
+        setTimeout(() => setToast(null), 5000);
+        break;
+      }
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          const idx = result.indexOf(',');
+          resolve(idx >= 0 ? result.slice(idx + 1) : result);
+        };
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+      currentSize += file.size;
+      added.push({
+        filename: file.name,
+        content_type: file.type || 'application/octet-stream',
+        content_b64: b64,
+        size: file.size,
+      });
+    }
+
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added]);
+    }
+    if (attachmentInputRef.current) {
+      attachmentInputRef.current.value = '';
+    }
+  };
 
   const { data: scheduleEstimate } = useQuery({
     queryKey: ['mail-merge-estimate', recipients.length],
@@ -447,11 +493,19 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         filter_invalid: true,
         cc: ccEmails.trim() || undefined,
         bcc: bccEmails.trim() || undefined,
+        attachments: attachments.length
+          ? attachments.map(({ filename, content_type, content_b64 }) => ({
+              filename,
+              content_type,
+              content_b64,
+            }))
+          : undefined,
       });
 
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
       setIsSending(false);
       setIsComposeOpen(false);
+      setAttachments([]);
       const imm = res.immediate_count ?? res.scheduled_sends;
       const queued = res.queued_count ?? 0;
       const cap = res.daily_cap ?? 100;
@@ -511,12 +565,20 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         filter_invalid: true,
         cc: ccEmails.trim() || undefined,
         bcc: bccEmails.trim() || undefined,
+        attachments: attachments.length
+          ? attachments.map(({ filename, content_type, content_b64 }) => ({
+              filename,
+              content_type,
+              content_b64,
+            }))
+          : undefined,
       });
 
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
       setIsSending(false);
       setShowScheduleModal(false);
       setIsComposeOpen(false);
+      setAttachments([]);
       setToast({
         message: `✓ Scheduled! ${recipients.length} emails queued for ${new Date(scheduleDateTime).toLocaleString()}.`,
         type: 'success',
@@ -554,6 +616,13 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
           name: sampleRec.name,
           ...sampleRec.custom_fields,
         },
+        attachments: attachments.length
+          ? attachments.map(({ filename, content_type, content_b64 }) => ({
+              filename,
+              content_type,
+              content_b64,
+            }))
+          : undefined,
       });
 
       setIsSending(false);
@@ -1155,6 +1224,36 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 />
               </div>
 
+              {/* Attached Files Strip */}
+              {attachments.length > 0 && (
+                <div className="bg-slate-50 border-t border-slate-200 px-4 py-2 flex flex-wrap items-center gap-2">
+                  {attachments.map((att, idx) => (
+                    <span
+                      key={`${att.filename}-${idx}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-slate-200 text-xs text-slate-700 shadow-2xs"
+                    >
+                      <svg className="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+                      </svg>
+                      <span className="max-w-[180px] truncate font-medium">{att.filename}</span>
+                      <span className="text-[10px] text-slate-400">
+                        ({att.size < 1024 * 1024
+                          ? `${Math.max(1, Math.round(att.size / 1024))} KB`
+                          : `${(att.size / (1024 * 1024)).toFixed(1)} MB`})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-slate-400 hover:text-rose-600 ml-0.5 cursor-pointer"
+                        title="Remove attachment"
+                      >
+                        &times;
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
               {/* 6. Safe Delivery Schedule Estimate Banner */}
               {recipients.length > 0 && scheduleEstimate && (
                 <div className="bg-emerald-50/80 border-t border-emerald-200 px-4 py-2 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-2">
@@ -1253,6 +1352,32 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {/* Attach File Button */}
+                  <input
+                    ref={attachmentInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => handleAttachmentFiles(e.target.files)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => attachmentInputRef.current?.click()}
+                    title="Attach files (PDF, images, docs up to 15 MB total)"
+                    className={`p-1.5 rounded transition-colors cursor-pointer flex items-center gap-1 ${
+                      attachments.length > 0
+                        ? 'text-[#0b57d0] bg-blue-50 hover:bg-blue-100'
+                        : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
+                    }`}
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+                    </svg>
+                    {attachments.length > 0 && (
+                      <span className="text-[11px] font-semibold">{attachments.length}</span>
+                    )}
+                  </button>
+
                   {/* Gmail Signature Pen Button & Menu */}
                   <div className="relative" ref={signatureMenuRef}>
                     <button

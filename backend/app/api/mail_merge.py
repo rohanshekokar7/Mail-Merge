@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import logging
 import re
 import secrets
@@ -161,12 +162,40 @@ def analyze_spam_endpoint(payload: AnalyzeSpamPayload):
     return analyze_spam_risk(payload.subject, payload.body)
 
 
+class AttachmentItem(BaseModel):
+    filename: str
+    content_type: str = "application/octet-stream"
+    content_b64: str
+
+
+def _validate_attachments(attachments: Optional[list[AttachmentItem]]) -> Optional[list[dict]]:
+    if not attachments:
+        return None
+    total_bytes = 0
+    cleaned: list[dict] = []
+    for att in attachments:
+        try:
+            raw = base64.b64decode(att.content_b64, validate=True)
+        except Exception:
+            raise HTTPException(400, f"Invalid attachment encoding for {att.filename}")
+        total_bytes += len(raw)
+        if total_bytes > 15 * 1024 * 1024:
+            raise HTTPException(400, "Total attachment size cannot exceed 15 MB.")
+        cleaned.append({
+            "filename": att.filename.strip() or "attachment",
+            "content_type": att.content_type or "application/octet-stream",
+            "content_b64": att.content_b64,
+        })
+    return cleaned or None
+
+
 class MailMergeTestRequest(BaseModel):
     test_email: str
     subject_template: str
     body_template: str
     format: str = "html"
     recipient_data: dict[str, Any] = Field(default_factory=dict)
+    attachments: Optional[list[AttachmentItem]] = None
 
 
 @router.post("/send-test")
@@ -188,6 +217,7 @@ def send_test_email(
         raise HTTPException(400, f"Template render error: {e}")
 
     creds = resolve_user_sending_creds(db, current_user)
+    cleaned_attachments = _validate_attachments(payload.attachments)
 
     try:
         msg_id, thread_id = send_email(
@@ -196,6 +226,7 @@ def send_test_email(
             body=body,
             format=fmt,
             creds=creds,
+            attachments=cleaned_attachments,
         )
         return {
             "ok": True,
@@ -228,6 +259,7 @@ class MailMergeExecuteRequest(BaseModel):
     filter_invalid: bool = True  # Safeguard against hard bounces and non-existent domains
     cc: Optional[str] = None
     bcc: Optional[str] = None
+    attachments: Optional[list[AttachmentItem]] = None
 
 
 @router.post("/execute")
@@ -255,12 +287,15 @@ def execute_mail_merge(
     db.add(template)
     db.flush()
 
+    cleaned_attachments = _validate_attachments(payload.attachments)
+
     # 2. Create Campaign bound to current_user
     campaign = Campaign(
         name=display_title,
         status=CampaignStatus.active,
         thread_emails=False,
         user_id=current_user.id if current_user else None,
+        attachments=cleaned_attachments,
     )
     db.add(campaign)
     db.flush()
