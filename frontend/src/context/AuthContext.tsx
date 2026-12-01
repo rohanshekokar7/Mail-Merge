@@ -33,7 +33,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     return null;
   });
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    const hasCached = Boolean(localStorage.getItem('auth_token') && localStorage.getItem('auth_user'));
+    return !hasCached;
+  });
 
   const logout = () => {
     localStorage.removeItem('auth_token');
