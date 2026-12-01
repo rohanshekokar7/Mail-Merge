@@ -95,6 +95,7 @@ export interface CampaignStepStats {
 
 export interface CampaignStats {
   sent: number;
+  total_sends?: number;
   recipients: number;
   opens: number;
   unique_opens: number;

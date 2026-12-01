@@ -487,6 +487,12 @@ def stats(campaign_id: int, db: Session = Depends(get_db)):
     )
     sent = db.scalar(sent_q) or 0
 
+    total_sends = db.scalar(
+        select(func.count(ScheduledSend.id))
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .where(Enrollment.campaign_id == campaign_id)
+    ) or 0
+
     recipients = db.scalar(
         select(func.count(distinct(Enrollment.contact_id)))
         .join(ScheduledSend, ScheduledSend.enrollment_id == Enrollment.id)
@@ -571,6 +577,7 @@ def stats(campaign_id: int, db: Session = Depends(get_db)):
 
     return {
         "sent": sent,
+        "total_sends": total_sends,
         "recipients": recipients,
         "opens": opens,
         "unique_opens": unique_opens,

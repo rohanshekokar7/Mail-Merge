@@ -135,7 +135,7 @@ def tick_send_queue() -> None:
                     reasons.append(f"recipient stage={enrollment.stage.value}")
                 if contact.stage in SKIP_CONTACT_STAGES:
                     reasons.append(f"contact stage={contact.stage.value}")
-                if enrollment.status != EnrollmentStatus.active:
+                if enrollment.status == EnrollmentStatus.stopped:
                     reasons.append(f"enrollment status={enrollment.status.value}")
                 if campaign.status != CampaignStatus.active:
                     reasons.append(f"campaign status={campaign.status.value}")
@@ -220,7 +220,7 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
         reasons.append(f"recipient stage={enrollment.stage.value}")
     if contact.stage in SKIP_CONTACT_STAGES:
         reasons.append(f"contact stage={contact.stage.value}")
-    if enrollment.status != EnrollmentStatus.active:
+    if enrollment.status == EnrollmentStatus.stopped:
         reasons.append(f"enrollment status={enrollment.status.value}")
     if campaign.status != CampaignStatus.active:
         reasons.append(f"campaign status={campaign.status.value}")
