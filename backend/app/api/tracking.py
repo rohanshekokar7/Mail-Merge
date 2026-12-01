@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -26,6 +27,8 @@ def open_pixel(token: str, db: Session = Depends(get_db)):
 
     send = db.get(ScheduledSend, tt.send_id)
     if send:
+        if send.sent_at and (datetime.utcnow() - send.sent_at).total_seconds() < 30:
+            return Response(content=PIXEL_GIF, media_type="image/gif", headers=headers)
         enrollment = send.enrollment
         contact = enrollment.contact
         existing = db.scalar(
