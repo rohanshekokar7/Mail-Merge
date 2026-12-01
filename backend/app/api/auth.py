@@ -271,9 +271,8 @@ def google_login(
 ):
     origin = (frontend_origin or _default_frontend_origin()).rstrip("/")
     redirect_uri = _google_redirect_uri(request, origin)
-    state = urllib.parse.quote(origin, safe="")
     try:
-        auth_url = build_google_auth_url(redirect_uri=redirect_uri, state=state)
+        auth_url = build_google_auth_url(redirect_uri=redirect_uri, state=origin)
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
     return RedirectResponse(url=auth_url)
@@ -287,7 +286,9 @@ def google_callback(
     state: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    frontend_origin = urllib.parse.unquote(state) if state else _default_frontend_origin()
+    frontend_origin = (urllib.parse.unquote(state) if state else _default_frontend_origin()).rstrip("/")
+    if not frontend_origin.startswith("http"):
+        frontend_origin = _default_frontend_origin()
     if error or not code:
         err_msg = urllib.parse.quote(error or "Google sign-in was cancelled.")
         return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
@@ -332,7 +333,7 @@ def google_callback(
     db.commit()
     db.refresh(user)
 
-    token = create_access_token(user.id)
+    token = create_access_token(user)
     return RedirectResponse(url=f"{frontend_origin}/login?google_token={urllib.parse.quote(token)}")
 
 
