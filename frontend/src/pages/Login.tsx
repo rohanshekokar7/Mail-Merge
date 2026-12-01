@@ -47,7 +47,8 @@ export default function Login() {
 
   const handleGoogleLogin = () => {
     const origin = encodeURIComponent(window.location.origin);
-    window.location.href = `${apiBase}/api/auth/google/login?frontend_origin=${origin}`;
+    const oauthBase = window.location.hostname === 'localhost' ? apiBase : '';
+    window.location.href = `${oauthBase}/api/auth/google/login?frontend_origin=${origin}`;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

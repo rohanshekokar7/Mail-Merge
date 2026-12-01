@@ -252,7 +252,9 @@ def _default_frontend_origin() -> str:
     return base
 
 
-def _google_redirect_uri(request: Request) -> str:
+def _google_redirect_uri(request: Request, frontend_origin: Optional[str] = None) -> str:
+    if frontend_origin and frontend_origin.startswith("https://"):
+        return f"{frontend_origin.rstrip('/')}/api/auth/google/callback"
     base = settings.BASE_URL.rstrip("/")
     if not base or "localhost:8000" in base:
         proto = request.headers.get("x-forwarded-proto") or request.url.scheme
@@ -267,8 +269,8 @@ def google_login(
     request: Request,
     frontend_origin: Optional[str] = None,
 ):
-    redirect_uri = _google_redirect_uri(request)
     origin = (frontend_origin or _default_frontend_origin()).rstrip("/")
+    redirect_uri = _google_redirect_uri(request, origin)
     state = urllib.parse.quote(origin, safe="")
     try:
         auth_url = build_google_auth_url(redirect_uri=redirect_uri, state=state)
@@ -290,7 +292,7 @@ def google_callback(
         err_msg = urllib.parse.quote(error or "Google sign-in was cancelled.")
         return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
 
-    redirect_uri = _google_redirect_uri(request)
+    redirect_uri = _google_redirect_uri(request, frontend_origin)
     try:
         info = exchange_google_code(code=code, redirect_uri=redirect_uri)
     except Exception as e:

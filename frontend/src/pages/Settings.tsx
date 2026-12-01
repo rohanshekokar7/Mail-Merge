@@ -492,8 +492,9 @@ export default function Settings() {
             type="button"
             onClick={() => {
               const apiBase = import.meta.env.VITE_API_BASE || '';
+              const oauthBase = window.location.hostname === 'localhost' ? apiBase : '';
               const origin = encodeURIComponent(window.location.origin);
-              window.location.href = `${apiBase}/api/auth/google/login?frontend_origin=${origin}`;
+              window.location.href = `${oauthBase}/api/auth/google/login?frontend_origin=${origin}`;
             }}
             className="shrink-0 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold rounded-md shadow-2xs cursor-pointer"
           >
