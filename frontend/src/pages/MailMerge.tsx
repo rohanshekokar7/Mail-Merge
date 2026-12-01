@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { listCampaigns, executeMailMerge, sendTestMailMerge, deleteCampaign } from '../api';
+import { listCampaigns, executeMailMerge, sendTestMailMerge, deleteCampaign, getMailMergeEstimate } from '../api';
 import { useAuth } from '../context/AuthContext';
 import GmailComposer from '../components/GmailComposer';
 import SignatureEditor from '../components/SignatureEditor';
@@ -108,6 +108,12 @@ export default function MailMerge() {
     return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   });
   const sendMenuRef = useRef<HTMLDivElement>(null);
+
+  const { data: scheduleEstimate } = useQuery({
+    queryKey: ['mail-merge-estimate', recipients.length],
+    queryFn: () => getMailMergeEstimate(recipients.length),
+    enabled: isComposeOpen && recipients.length > 0,
+  });
 
   // Gmail-Style Signature State
   const [signatures, setSignatures] = useState<EmailSignature[]>(() => {
@@ -449,9 +455,12 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       const imm = res.immediate_count ?? res.scheduled_sends;
       const queued = res.queued_count ?? 0;
       const cap = res.daily_cap ?? 100;
+      const finishStr = res.estimated_completion_label
+        ? ` Est. completion: ${res.estimated_completion_label} (${res.estimated_duration_label || ''}).`
+        : '';
       const toastMsg =
         queued > 0
-          ? `✓ Safe Sending active: sending ${imm} now (5–12s apart) and safely queuing ${queued} in staggered batches (max ${cap}/day) to avoid Spam.`
+          ? `✓ Safe Sending active: sending ${imm} now and scheduling ${queued} in office hours (max ${cap}/day).${finishStr}`
           : `✓ Safe Sending active: dispatching ${imm} emails with 5–12s human-like delays.`;
       setToast({
         message: toastMsg,
@@ -1146,7 +1155,36 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 />
               </div>
 
-              {/* 6. Gmail Bottom Bar */}
+              {/* 6. Safe Delivery Schedule Estimate Banner */}
+              {recipients.length > 0 && scheduleEstimate && (
+                <div className="bg-emerald-50/80 border-t border-emerald-200 px-4 py-2 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+                    <span>
+                      <strong className="font-semibold">Safe Delivery Plan:</strong>{' '}
+                      {scheduleEstimate.queued_count > 0 ? (
+                        <>
+                          {scheduleEstimate.immediate_count > 0
+                            ? `${scheduleEstimate.immediate_count} sent now, `
+                            : ''}
+                          <strong>{scheduleEstimate.queued_count}</strong> scheduled in office hours (
+                          {scheduleEstimate.office_hours_label}, max {scheduleEstimate.daily_cap}/day)
+                        </>
+                      ) : (
+                        <>All {scheduleEstimate.immediate_count} emails send now (5–12s delays)</>
+                      )}
+                    </span>
+                  </div>
+                  <div className="font-medium text-emerald-800">
+                    Est. time: {scheduleEstimate.estimated_duration_label}
+                    {scheduleEstimate.estimated_completion_label && scheduleEstimate.queued_count > 0
+                      ? ` • Finishes ${scheduleEstimate.estimated_completion_label}`
+                      : ''}
+                  </div>
+                </div>
+              )}
+
+              {/* 7. Gmail Bottom Bar */}
               <div className="bg-white border-t border-slate-200 px-4 py-3 flex items-center justify-between select-none">
                 <div className="flex items-center gap-3">
                   {/* Send & Schedule Split Button */}

@@ -345,6 +345,13 @@ export const getMailMergeStatus = (campaignId: number) =>
     .get<MailMergeStatusResponse>(`/api/mail-merge/${campaignId}/status`)
     .then((r) => r.data);
 
+export const getMailMergeEstimate = (count: number) =>
+  http
+    .get<import('./types').MailMergeScheduleEstimate>('/api/mail-merge/estimate', {
+      params: { count },
+    })
+    .then((r) => r.data);
+
 // Deliverability & Verification
 export const verifyRecipients = (recipients: Array<{ email: string; name?: string | null; custom_fields?: Record<string, unknown> }>) =>
   http

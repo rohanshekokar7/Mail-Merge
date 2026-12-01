@@ -23,6 +23,7 @@ from ..models import (
 from ..gmail.send import send_email
 from ..campaigns.scheduler import blast_pending_sends, send_one_now, _sends_today
 from ..campaigns.enroll import _jittered_send_at
+from ..campaigns.window import compute_safe_schedule_plan
 from ..settings_store import resolve_daily_send_cap
 from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
 from ..deliverability import verify_recipients_list, analyze_spam_risk, verify_single_email
@@ -382,18 +383,16 @@ def execute_mail_merge(
     db.commit()
 
     # 5. Safe sending: cap immediate burst to 25 (and remaining daily cap),
-    #    and stagger any remaining emails into the background drip queue.
+    #    and schedule remaining emails into exact office-hours slots.
     immediate_ids: list[int] = []
     queued_ids: list[int] = []
-    daily_cap = resolve_daily_send_cap(db)
+    plan = compute_safe_schedule_plan(db, len(send_ids), sent_today=_sends_today(db))
 
     if payload.send_mode == "immediate" and send_ids:
-        sent_today = _sends_today(db)
-        remaining_today = max(0, daily_cap - sent_today)
-        safe_batch = 25
-        immediate_limit = min(safe_batch, remaining_today)
+        immediate_limit = plan["immediate_count"]
         immediate_ids = send_ids[:immediate_limit]
         queued_ids = send_ids[immediate_limit:]
+        slots = plan["scheduled_slots_utc"]
 
         if queued_ids:
             queued_rows = db.scalars(
@@ -402,13 +401,8 @@ def execute_mail_merge(
             row_by_id = {r.id: r for r in queued_rows}
             for idx, sid in enumerate(queued_ids):
                 row = row_by_id.get(sid)
-                if row:
-                    batch_num = idx // safe_batch
-                    pos_in_batch = idx % safe_batch
-                    row.send_at = now + timedelta(
-                        minutes=30 + batch_num * 45,
-                        seconds=pos_in_batch * 15,
-                    )
+                if row and idx < len(slots):
+                    row.send_at = slots[idx]
             db.commit()
 
         if immediate_ids:
@@ -422,10 +416,25 @@ def execute_mail_merge(
         "scheduled_sends": len(send_ids),
         "immediate_count": len(immediate_ids),
         "queued_count": len(queued_ids),
-        "daily_cap": daily_cap,
+        "daily_cap": plan["daily_cap"],
+        "office_hours_label": plan["office_hours_label"],
+        "estimated_days": plan["estimated_days"],
+        "estimated_completion_label": plan["estimated_completion_label"],
+        "estimated_duration_label": plan["estimated_duration_label"],
         "skipped": skipped_count,
         "send_mode": payload.send_mode,
     }
+
+
+@router.get("/estimate")
+def estimate_mail_merge_schedule(
+    count: int = 0,
+    db: Session = Depends(get_db),
+):
+    sent_today = _sends_today(db)
+    plan = compute_safe_schedule_plan(db, max(0, count), sent_today=sent_today)
+    plan.pop("scheduled_slots_utc", None)
+    return plan
 
 
 @router.get("/{campaign_id}/status")

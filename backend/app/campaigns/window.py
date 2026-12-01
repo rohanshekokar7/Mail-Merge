@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from ..settings_store import resolve_scheduling
+from ..settings_store import resolve_scheduling, resolve_daily_send_cap
 
 
 def _is_in_window_local(now_local: datetime, sched: dict) -> bool:
@@ -106,4 +106,127 @@ def window_status(db: Session | None = None) -> dict:
         "hour_start": sched["hour_start"],
         "hour_end": sched["hour_end"],
         "weekdays_only": sched["weekdays_only"],
+    }
+
+
+def compute_safe_schedule_plan(
+    db: Session | None,
+    total_count: int,
+    sent_today: int = 0,
+    now_utc: datetime | None = None,
+    safe_batch: int = 25,
+    batch_gap_minutes: int = 45,
+) -> dict:
+    """Compute exact office-hours-aware send slots and completion estimate."""
+    sched = resolve_scheduling(db)
+    daily_cap = max(1, resolve_daily_send_cap(db))
+    tz = ZoneInfo(sched["timezone"])
+
+    if now_utc is None:
+        now_aware = datetime.now(timezone.utc)
+    elif now_utc.tzinfo is None:
+        now_aware = now_utc.replace(tzinfo=timezone.utc)
+    else:
+        now_aware = now_utc.astimezone(timezone.utc)
+
+    now_local = now_aware.astimezone(tz)
+    in_window_now = True if not sched["enabled"] else _is_in_window_local(now_local, sched)
+    remaining_today = max(0, daily_cap - sent_today)
+
+    if total_count <= 0:
+        return {
+            "total_recipients": 0,
+            "immediate_count": 0,
+            "queued_count": 0,
+            "daily_cap": daily_cap,
+            "safe_batch_size": safe_batch,
+            "in_office_hours_now": in_window_now,
+            "office_hours_label": f"{sched['hour_start']:02d}:00–{sched['hour_end']:02d}:00 {sched['timezone']}"
+            + (" (Mon–Fri)" if sched["weekdays_only"] else " (Daily)"),
+            "estimated_days": 0,
+            "estimated_completion_at": None,
+            "estimated_completion_label": None,
+            "estimated_duration_label": "0 emails",
+            "scheduled_slots_utc": [],
+        }
+
+    if total_count <= safe_batch and remaining_today >= total_count:
+        immediate_count = total_count
+    elif in_window_now and remaining_today > 0:
+        immediate_count = min(total_count, safe_batch, remaining_today)
+    else:
+        immediate_count = 0
+
+    queued_count = total_count - immediate_count
+    scheduled_slots_utc: list[datetime] = []
+    used_on_day: dict = {now_local.date(): sent_today + immediate_count}
+
+    cursor_local = now_local + timedelta(minutes=30) if immediate_count > 0 else now_local
+    batch_pos = 0
+    last_local = now_local + timedelta(seconds=immediate_count * 9)
+
+    for _ in range(queued_count):
+        if sched["enabled"]:
+            cursor_local = _next_window_start_local(cursor_local, sched)
+            while used_on_day.get(cursor_local.date(), 0) >= daily_cap:
+                next_day = (cursor_local + timedelta(days=1)).replace(
+                    hour=sched["hour_start"], minute=0, second=0, microsecond=0
+                )
+                cursor_local = _next_window_start_local(next_day, sched)
+                batch_pos = 0
+
+        slot_local = cursor_local + timedelta(seconds=batch_pos * 15)
+        if sched["enabled"] and slot_local.hour >= sched["hour_end"]:
+            next_day = (cursor_local + timedelta(days=1)).replace(
+                hour=sched["hour_start"], minute=0, second=0, microsecond=0
+            )
+            cursor_local = _next_window_start_local(next_day, sched)
+            while used_on_day.get(cursor_local.date(), 0) >= daily_cap:
+                next_day = (cursor_local + timedelta(days=1)).replace(
+                    hour=sched["hour_start"], minute=0, second=0, microsecond=0
+                )
+                cursor_local = _next_window_start_local(next_day, sched)
+            batch_pos = 0
+            slot_local = cursor_local
+
+        scheduled_slots_utc.append(slot_local.astimezone(timezone.utc).replace(tzinfo=None))
+        last_local = slot_local
+        used_on_day[cursor_local.date()] = used_on_day.get(cursor_local.date(), 0) + 1
+
+        batch_pos += 1
+        if batch_pos >= safe_batch:
+            batch_pos = 0
+            cursor_local = cursor_local + timedelta(minutes=batch_gap_minutes)
+
+    active_days = sum(1 for v in used_on_day.values() if v > 0)
+    if queued_count == 0:
+        mins = max(1, round((immediate_count * 9) / 60))
+        duration_label = f"~{mins} min (immediate safe batch)"
+    elif active_days <= 1:
+        total_mins = max(1, int((last_local - now_local).total_seconds() // 60))
+        hrs, rem_m = divmod(total_mins, 60)
+        duration_label = f"~{hrs}h {rem_m}m today" if hrs else f"~{rem_m} min today"
+    else:
+        duration_label = f"~{active_days} office days (max {daily_cap}/day, {safe_batch} per {batch_gap_minutes}m)"
+
+    office_hours_label = (
+        f"{sched['hour_start']:02d}:00–{sched['hour_end']:02d}:00 {sched['timezone']}"
+        + (" (Mon–Fri)" if sched["weekdays_only"] else " (Daily)")
+        if sched["enabled"]
+        else "24/7 (no office-hours restriction)"
+    )
+
+    return {
+        "total_recipients": total_count,
+        "immediate_count": immediate_count,
+        "queued_count": queued_count,
+        "daily_cap": daily_cap,
+        "safe_batch_size": safe_batch,
+        "in_office_hours_now": in_window_now,
+        "office_hours_label": office_hours_label,
+        "estimated_days": active_days,
+        "estimated_completion_at": last_local.isoformat(),
+        "estimated_completion_label": last_local.strftime("%a, %b %d at %I:%M %p"),
+        "estimated_duration_label": duration_label,
+        "scheduled_slots_utc": scheduled_slots_utc,
     }

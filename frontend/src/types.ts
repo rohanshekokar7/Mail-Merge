@@ -253,8 +253,26 @@ export interface MailMergeExecuteResponse {
   immediate_count?: number;
   queued_count?: number;
   daily_cap?: number;
+  office_hours_label?: string;
+  estimated_days?: number;
+  estimated_completion_label?: string | null;
+  estimated_duration_label?: string;
   skipped: number;
   send_mode: 'immediate' | 'queue';
+}
+
+export interface MailMergeScheduleEstimate {
+  total_recipients: number;
+  immediate_count: number;
+  queued_count: number;
+  daily_cap: number;
+  safe_batch_size: number;
+  in_office_hours_now: boolean;
+  office_hours_label: string;
+  estimated_days: number;
+  estimated_completion_at: string | null;
+  estimated_completion_label: string | null;
+  estimated_duration_label: string;
 }
 
 export interface RecipientVerificationItem {
