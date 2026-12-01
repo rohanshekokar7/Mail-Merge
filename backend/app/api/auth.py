@@ -308,13 +308,22 @@ def google_callback(
 
     user = db.scalar(select(User).where(User.email == email))
     if not user:
+        allowed_raw = os.getenv("ALLOWED_GOOGLE_EMAILS", "")
+        allowed_emails = {e.strip().lower() for e in allowed_raw.split(",") if e.strip()}
+        is_first_user = db.scalar(select(User.id).limit(1)) is None
+        if not is_first_user and email not in allowed_emails:
+            err_msg = urllib.parse.quote(
+                f"Access denied: {email} is not authorized. Please ask an administrator to add your email."
+            )
+            return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+
         h, s = hash_password(secrets.token_urlsafe(24))
         user = User(
             email=email,
             name=info.get("name") or email.split("@")[0],
             hashed_password=h,
             salt=s,
-            role=UserRole.user,
+            role=UserRole.admin if is_first_user else UserRole.user,
             is_active=True,
             sender_name=info.get("name") or email.split("@")[0],
         )

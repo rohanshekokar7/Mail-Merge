@@ -89,7 +89,7 @@ export default function Admin() {
     createMutation.mutate({
       email: newEmail.trim(),
       name: newName.trim(),
-      password: newPassword,
+      password: newPassword.trim() || undefined,
       role: newRole,
       sender_name: newSenderName.trim() || undefined,
     });
@@ -546,14 +546,13 @@ export default function Admin() {
 
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                  Temporary Password
+                  Temporary Password (Optional for Google Sign-In)
                 </label>
                 <input
                   type="password"
-                  required
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Minimum 4 characters"
+                  placeholder="Leave blank if using Sign in with Google"
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
                 />
               </div>

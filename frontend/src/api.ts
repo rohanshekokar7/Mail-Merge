@@ -392,7 +392,7 @@ export const listAdminUsers = () =>
 export const createAdminUser = (body: {
   email: string;
   name: string;
-  password: string;
+  password?: string;
   role: 'admin' | 'user';
   is_active?: boolean;
   sender_name?: string;

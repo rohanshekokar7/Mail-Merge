@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from datetime import datetime
 from typing import Optional
 
@@ -26,7 +27,7 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 class AdminUserCreateRequest(BaseModel):
     email: EmailStr
     name: str = Field(min_length=1)
-    password: str = Field(min_length=4)
+    password: Optional[str] = None
     role: UserRole = UserRole.user
     is_active: bool = True
     sender_name: Optional[str] = None
@@ -163,7 +164,10 @@ def create_admin_user(
     if existing:
         raise HTTPException(status_code=400, detail="A user with this email already exists.")
 
-    h, s = hash_password(payload.password)
+    raw_pw = (payload.password or "").strip()
+    if raw_pw and len(raw_pw) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+    h, s = hash_password(raw_pw or secrets.token_urlsafe(24))
     user = User(
         email=clean_email,
         name=payload.name.strip(),
