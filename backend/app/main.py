@@ -73,6 +73,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="dripbox", lifespan=lifespan)
 
 allowed_origins = {"http://localhost:5173", settings.BASE_URL.rstrip("/")}
+extra_origins = os.getenv("ALLOWED_ORIGINS") or os.getenv("FRONTEND_URL") or ""
+for origin in extra_origins.split(","):
+    clean = origin.strip().rstrip("/")
+    if clean:
+        allowed_origins.add(clean)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(allowed_origins),
