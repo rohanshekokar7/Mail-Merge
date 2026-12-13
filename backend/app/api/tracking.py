@@ -1,19 +1,30 @@
 from __future__ import annotations
 
 from datetime import datetime
+import html as html_mod
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Response
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..cache import invalidate_analytics_cache
+from ..cache import invalidate_analytics_cache, rate_limit_allow
 from ..db import get_db
-from ..models import TrackingToken, TokenKind, Event, EventType, ScheduledSend
+from ..models import (
+    Contact,
+    Enrollment,
+    EnrollmentStatus,
+    Event,
+    EventType,
+    ScheduledSend,
+    TokenKind,
+    TrackingToken,
+)
 from ..tracking.pixel import PIXEL_GIF
 from ..tracking.click import unsign_url
-from ..crm.stages import auto_advance_on_event
+from ..tracking.unsubscribe import unsign_unsubscribe_token
+from ..crm.stages import auto_advance_on_event, _skip_pending_sends
 
 
 router = APIRouter(tags=["tracking"])
@@ -119,3 +130,197 @@ def click_redirect(token: str, u: Optional[str] = Query(None), db: Session = Dep
             invalidate_analytics_cache()
 
     return RedirectResponse(url=original_url, status_code=302)
+
+
+def _mask_email(addr: str) -> str:
+    if not addr or "@" not in addr:
+        return "your email address"
+    local, _, dom = addr.partition("@")
+    if len(local) <= 2:
+        masked_local = local[0] + "*" if local else "*"
+    else:
+        masked_local = local[:2] + "*" * min(5, len(local) - 2)
+    return f"{masked_local}@{dom}"
+
+
+def _resolve_unsubscribe_target(
+    db: Session, payload: dict
+) -> tuple[Optional[Contact], Optional[ScheduledSend], str]:
+    send: Optional[ScheduledSend] = None
+    contact: Optional[Contact] = None
+    sid = payload.get("sid")
+    cid = payload.get("cid")
+    raw_email = (payload.get("e") or "").strip().lower()
+
+    if sid is not None:
+        try:
+            send = db.get(ScheduledSend, int(sid))
+        except (TypeError, ValueError):
+            send = None
+    if cid is not None:
+        try:
+            contact = db.get(Contact, int(cid))
+        except (TypeError, ValueError):
+            contact = None
+    if contact is None and send is not None and send.enrollment is not None:
+        contact = send.enrollment.contact
+    if contact is None and raw_email:
+        contact = db.scalar(select(Contact).where(Contact.email == raw_email))
+
+    resolved_email = contact.email if contact else raw_email
+    return contact, send, resolved_email
+
+
+def _render_unsub_html(title: str, message: str, button_action: Optional[str] = None) -> str:
+    safe_title = html_mod.escape(title)
+    safe_msg = html_mod.escape(message)
+    form_block = ""
+    if button_action:
+        safe_action = html_mod.escape(button_action)
+        form_block = (
+            f'<form method="POST" action="{safe_action}" style="margin-top:20px;">'
+            '<input type="hidden" name="List-Unsubscribe" value="One-Click" />'
+            '<button type="submit" style="background:#0b57d0;color:#ffffff;border:none;border-radius:8px;'
+            'padding:11px 22px;font-size:14px;font-weight:600;cursor:pointer;">'
+            "Confirm One-Click Unsubscribe"
+            "</button>"
+            "</form>"
+        )
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{safe_title}</title>
+</head>
+<body style="margin:0;padding:32px 16px;background:#f6f8fc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:460px;margin:48px auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:28px 32px;box-shadow:0 4px 16px rgba(15,23,42,0.05);text-align:center;">
+    <div style="font-size:18px;font-weight:700;color:#0f172a;margin-bottom:10px;">{safe_title}</div>
+    <p style="margin:0;font-size:14px;line-height:1.6;color:#475569;">{safe_msg}</p>
+    {form_block}
+  </div>
+</body>
+</html>"""
+
+
+@router.get("/t/u/{token}", response_class=HTMLResponse)
+def rfc8058_unsubscribe_confirm_page(token: str, db: Session = Depends(get_db)):
+    """Browser confirmation view for unsubscribe links.
+
+    Per RFC 8058 Section 3.1, GET requests MUST NOT mutate subscription state because
+    automated anti-spam link scanners pre-fetch GET URLs. Submitting the button issues
+    a POST to `/t/u/{token}` which immediately unsubscribes the recipient.
+    """
+    try:
+        payload = unsign_unsubscribe_token(token)
+    except ValueError:
+        return HTMLResponse(
+            content=_render_unsub_html(
+                "Invalid Unsubscribe Link",
+                "This unsubscribe link is invalid or corrupted.",
+            ),
+            status_code=400,
+        )
+
+    contact, _send, resolved_email = _resolve_unsubscribe_target(db, payload)
+    if contact and contact.unsubscribed:
+        return HTMLResponse(
+            content=_render_unsub_html(
+                "Already Unsubscribed",
+                f"{_mask_email(resolved_email)} is already unsubscribed from future outreach.",
+            ),
+            status_code=200,
+        )
+
+    return HTMLResponse(
+        content=_render_unsub_html(
+            "Unsubscribe from Future Emails",
+            f"Click below to immediately opt {_mask_email(resolved_email)} out of all future outreach messages.",
+            button_action=f"/t/u/{token}",
+        ),
+        status_code=200,
+    )
+
+
+@router.post("/t/u/{token}")
+async def rfc8058_one_click_unsubscribe(
+    token: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """RFC 8058 One-Click HTTPS Unsubscribe POST endpoint.
+
+    Handles both automated `List-Unsubscribe=One-Click` POSTs from Gmail, Yahoo, and
+    Apple Mail (requiring zero cookies/CSRF/interaction) and form POSTs from the
+    browser confirmation page.
+    """
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = fwd or (request.client.host if request.client else "remote")
+    allowed, _, retry_after = rate_limit_allow(f"unsub:{client_ip}", limit=120, window_seconds=60)
+    if not allowed:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Rate limit exceeded"},
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        payload = unsign_unsubscribe_token(token)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"ok": False, "detail": "Invalid token"})
+
+    contact, send, resolved_email = _resolve_unsubscribe_target(db, payload)
+    if contact is None and resolved_email and "@" in resolved_email:
+        # Create a suppressed contact record so future imports skip this address too
+        contact = Contact(
+            email=resolved_email,
+            unsubscribed=True,
+            source="rfc8058_unsubscribe",
+        )
+        db.add(contact)
+        db.flush()
+
+    if contact is not None and not contact.unsubscribed:
+        contact.unsubscribed = True
+        db.add(
+            Event(
+                contact_id=contact.id,
+                send_id=send.id if send else None,
+                type=EventType.unsubscribed,
+                data={"source": "rfc8058_one_click"},
+            )
+        )
+        for enr in db.scalars(
+            select(Enrollment).where(
+                Enrollment.contact_id == contact.id,
+                Enrollment.status == EnrollmentStatus.active,
+            )
+        ).all():
+            enr.status = EnrollmentStatus.stopped
+            enr.stopped_reason = "unsubscribed"
+            _skip_pending_sends(db, enr.id, "unsubscribed")
+        db.commit()
+        invalidate_analytics_cache()
+    elif contact is not None:
+        db.commit()
+
+    accept = (request.headers.get("accept") or "").lower()
+    content_type = (request.headers.get("content-type") or "").lower()
+    raw_body = (await request.body()).decode("utf-8", errors="ignore")
+    is_automated_rfc8058 = (
+        "list-unsubscribe=one-click" in raw_body.lower()
+        and "text/html" not in accept
+    )
+    if not is_automated_rfc8058 and "text/html" in accept and "application/json" not in content_type:
+        return HTMLResponse(
+            content=_render_unsub_html(
+                "Unsubscribed Successfully",
+                f"{_mask_email(resolved_email)} has been unsubscribed and removed from all active sequences.",
+            ),
+            status_code=200,
+        )
+
+    return JSONResponse(
+        status_code=200,
+        content={"ok": True, "unsubscribed": True},
+    )

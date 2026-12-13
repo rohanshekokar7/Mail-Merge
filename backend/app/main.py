@@ -93,7 +93,7 @@ app.add_middleware(
 )
 
 
-PUBLIC_PREFIXES = ("/t/o/", "/t/of/", "/t/c/", "/api/health")
+PUBLIC_PREFIXES = ("/t/o/", "/t/of/", "/t/c/", "/t/u/", "/api/health")
 
 
 @app.middleware("http")

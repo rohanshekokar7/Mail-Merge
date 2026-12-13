@@ -35,6 +35,7 @@ from ..settings_store import resolve_base_url, resolve_daily_send_cap
 from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
 from ..cache import invalidate_analytics_cache
 from ..deliverability import verify_recipients_list, analyze_spam_risk, verify_single_email
+from ..tracking.unsubscribe import build_unsubscribe_url
 
 logger = logging.getLogger("app")
 
@@ -60,11 +61,15 @@ def _detect_template_variables(template_str: str) -> set[str]:
         return set()
 
 
-def _build_context(recipient_data: dict[str, Any]) -> dict[str, Any]:
+def _build_context(recipient_data: dict[str, Any], base_url: Optional[str] = None) -> dict[str, Any]:
+    email_val = str(recipient_data.get("email", "") or "")
     ctx = {
-        "email": recipient_data.get("email", ""),
+        "email": email_val,
         "name": recipient_data.get("name", ""),
         "unsubscribe_keyword": settings.UNSUBSCRIBE_KEYWORD,
+        "unsubscribe_url": build_unsubscribe_url(
+            base_url or settings.BASE_URL, email=email_val or "recipient@example.com"
+        ),
     }
     # Add all custom fields or root keys
     for k, v in recipient_data.items():

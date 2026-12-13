@@ -24,7 +24,8 @@ from ..gmail.replies import poll_replies
 from ..backup import backup_job
 from .window import is_in_window, next_in_window
 from ..models import RecipientStage
-from ..settings_store import resolve_scheduling, resolve_daily_send_cap
+from ..settings_store import resolve_base_url, resolve_scheduling, resolve_daily_send_cap
+from ..tracking.unsubscribe import build_unsubscribe_url
 from ..auth_utils import resolve_user_sending_creds
 from ..cache import (
     acquire_distributed_lock,
@@ -208,6 +209,12 @@ def tick_send_queue() -> None:
 
                 user_creds = resolve_user_sending_creds(db, campaign.user) if campaign.user else None
                 cf = contact.custom_fields or {}
+                unsub_url = build_unsubscribe_url(
+                    resolve_base_url(db),
+                    contact_id=contact.id,
+                    send_id=s.id,
+                    email=contact.email,
+                )
                 msg_id, thread_id = send_email(
                     contact.email, subject, body, fmt,
                     in_reply_to=in_reply_to, references=references,
@@ -215,6 +222,7 @@ def tick_send_queue() -> None:
                     cc=cf.get("_cc"),
                     bcc=cf.get("_bcc"),
                     attachments=campaign.attachments or None,
+                    unsubscribe_url=unsub_url,
                 )
                 s.gmail_message_id = msg_id
                 s.gmail_thread_id = thread_id
@@ -313,6 +321,12 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
 
             user_creds = resolve_user_sending_creds(db, campaign.user) if campaign.user else None
             cf = contact.custom_fields or {}
+            unsub_url = build_unsubscribe_url(
+                resolve_base_url(db),
+                contact_id=contact.id,
+                send_id=s.id,
+                email=contact.email,
+            )
             msg_id, thread_id = send_email(
                 contact.email, subject, body, fmt,
                 in_reply_to=in_reply_to, references=references,
@@ -320,6 +334,7 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
                 cc=cf.get("_cc"),
                 bcc=cf.get("_bcc"),
                 attachments=campaign.attachments or None,
+                unsubscribe_url=unsub_url,
             )
             s.gmail_message_id = msg_id
             s.gmail_thread_id = thread_id

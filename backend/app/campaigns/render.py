@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import secrets
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 from bs4 import BeautifulSoup
 from jinja2 import Environment, FileSystemLoader, BaseLoader, select_autoescape
@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..models import Template, Contact, ScheduledSend, TrackingToken, TokenKind
 from ..settings_store import resolve_base_url
+from ..tracking.unsubscribe import build_unsubscribe_url
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent.parent / "templates"
@@ -33,11 +34,22 @@ def _string_env(autoescape: bool) -> Environment:
     )
 
 
-def _context(contact: Contact) -> dict:
+def _context(
+    contact: Contact,
+    base_url: Optional[str] = None,
+    send_id: Optional[int] = None,
+) -> dict:
+    resolved_base = (base_url or settings.BASE_URL).rstrip("/")
     ctx = {
         "name": contact.name or "",
         "email": contact.email,
         "unsubscribe_keyword": settings.UNSUBSCRIBE_KEYWORD,
+        "unsubscribe_url": build_unsubscribe_url(
+            resolved_base,
+            contact_id=contact.id,
+            send_id=send_id,
+            email=contact.email,
+        ),
     }
     ctx.update(contact.custom_fields or {})
     return ctx
@@ -87,7 +99,7 @@ def _instrument_html(db: Session, html: str, send: ScheduledSend, base: str) -> 
 
     for a in soup.find_all("a"):
         href = a.get("href")
-        if not href or href.startswith("mailto:") or href.startswith("#"):
+        if not href or href.startswith("mailto:") or href.startswith("#") or "/t/u/" in href:
             continue
         token = _new_token()
         db.add(TrackingToken(send_id=send.id, kind=TokenKind.click, url=href, token=token))
@@ -110,6 +122,8 @@ def _instrument_plaintext(db: Session, body: str, send: ScheduledSend, base: str
     (would require a visible footer link, which we deliberately omit)."""
     def _replace(match: re.Match[str]) -> str:
         url = match.group(0)
+        if "/t/u/" in url:
+            return url
         token = _new_token()
         db.add(TrackingToken(send_id=send.id, kind=TokenKind.click, url=url, token=token))
         return f"{base}/t/c/{token}"
@@ -121,10 +135,10 @@ def render_email(
     db: Session, template: Template, contact: Contact, send: ScheduledSend
 ) -> Tuple[str, str, str]:
     """Returns (subject, body, format). Caller must read format to pick MIME type."""
-    ctx = _context(contact)
+    base = resolve_base_url(db)
+    ctx = _context(contact, base_url=base, send_id=send.id)
     subject = _render_subject(template, ctx)
     body = _render_body(template, ctx)
-    base = resolve_base_url(db)
     fmt = _template_format(template)
     if fmt == "plaintext":
         return subject, _instrument_plaintext(db, body, send, base), "plaintext"

@@ -11,7 +11,8 @@ from email.mime.text import MIMEText
 from email.utils import formataddr, make_msgid
 
 from ..db import SessionLocal
-from ..settings_store import resolve_email_creds
+from ..settings_store import resolve_base_url, resolve_email_creds
+from ..tracking.unsubscribe import build_unsubscribe_url
 from .oauth import send_via_gmail_api
 
 
@@ -47,6 +48,7 @@ def send_email(
     cc: list[str] | str | None = None,
     bcc: list[str] | str | None = None,
     attachments: list[dict] | None = None,
+    unsubscribe_url: str | None = None,
 ) -> tuple[str, str]:
     """Send an email via SMTP.
 
@@ -103,8 +105,13 @@ def send_email(
     msg["Subject"] = subject
     msg["Message-ID"] = msg_id
 
-    # Compliance headers for Google & Yahoo 2024 deliverability guidelines
-    msg["List-Unsubscribe"] = f"<mailto:{sender_email}?subject=unsubscribe>"
+    # RFC 8058 One-Click HTTPS Unsubscribe + mailto fallback headers
+    resolved_unsub_url = unsubscribe_url or build_unsubscribe_url(
+        resolve_base_url(None), email=to_email
+    )
+    msg["List-Unsubscribe"] = (
+        f"<{resolved_unsub_url}>, <mailto:{sender_email}?subject=unsubscribe>"
+    )
     msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     msg["X-Mailer"] = "MailMerge Enterprise Suite"
 
