@@ -26,6 +26,7 @@ import type {
   AdminMailMergeAuditItem,
   VerifyRecipientsResponse,
   SpamAnalysisResponse,
+  GoogleSheetImportResponse,
 } from './types';
 
 // Empty baseURL = same-origin relative paths. In dev, Vite's /api + /t
@@ -322,6 +323,11 @@ export const putSettings = (body: Record<string, unknown>) =>
   http.put<Record<string, unknown>>('/api/settings', body).then((r) => r.data);
 
 // Mail Merge (Streak-style)
+export const fetchGoogleSheet = (sheet_url: string) =>
+  http
+    .post<GoogleSheetImportResponse>('/api/mail-merge/fetch-google-sheet', { sheet_url })
+    .then((r) => r.data);
+
 export const previewMailMerge = (payload: MailMergePreviewRequest) =>
   http
     .post<MailMergePreviewResponse>('/api/mail-merge/preview', payload)

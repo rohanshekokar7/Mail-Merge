@@ -1,7 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { listCampaigns, executeMailMerge, sendTestMailMerge, deleteCampaign, getMailMergeEstimate } from '../api';
+import {
+  listCampaigns,
+  executeMailMerge,
+  sendTestMailMerge,
+  deleteCampaign,
+  getMailMergeEstimate,
+  fetchGoogleSheet,
+} from '../api';
 import { useAuth } from '../context/AuthContext';
 import GmailComposer from '../components/GmailComposer';
 import SignatureEditor from '../components/SignatureEditor';
@@ -71,9 +78,18 @@ export default function MailMerge() {
   const [isMaximized, setIsMaximized] = useState(true);
   const [isMinimized, setIsMinimized] = useState(false);
 
-  // Step 1: CSV Upload Prompt Modal State
+  // Step 1: CSV / Google Sheet Import Prompt Modal State
   const [isCsvPromptOpen, setIsCsvPromptOpen] = useState(false);
   const [isDraggingCsv, setIsDraggingCsv] = useState(false);
+  const [importSourceTab, setImportSourceTab] = useState<'csv' | 'gsheet'>('csv');
+  const [googleSheetUrl, setGoogleSheetUrl] = useState('');
+  const [activeSheetUrl, setActiveSheetUrl] = useState<string | null>(null);
+  const [isFetchingSheet, setIsFetchingSheet] = useState(false);
+  const [sheetImportError, setSheetImportError] = useState<string | null>(null);
+  const [detectedColumnsInfo, setDetectedColumnsInfo] = useState<{
+    emailColumn: string;
+    nameColumn?: string | null;
+  } | null>(null);
 
   // Recipients & CSV
   const [csvFileName, setCsvFileName] = useState<string>('');
@@ -296,11 +312,72 @@ export default function MailMerge() {
   // Listen for "Send Mails" event from Sidebar
   useEffect(() => {
     const handleOpenCompose = () => {
+      setSheetImportError(null);
       setIsCsvPromptOpen(true);
     };
     window.addEventListener('open-mail-merge-compose', handleOpenCompose);
     return () => window.removeEventListener('open-mail-merge-compose', handleOpenCompose);
   }, []);
+
+  const normalizeHeaderTag = (header: string, fallbackIdx = 0): string => {
+    const cleaned = header
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '');
+    return cleaned || `column_${fallbackIdx + 1}`;
+  };
+
+  // Import recipients directly from a Google Sheets URL
+  const handleGoogleSheetImport = async (overrideUrl?: string) => {
+    const targetUrl = (overrideUrl ?? googleSheetUrl).trim();
+    if (!targetUrl) {
+      setSheetImportError('Please paste a Google Sheets link.');
+      return;
+    }
+
+    setIsFetchingSheet(true);
+    setSheetImportError(null);
+    try {
+      const res = await fetchGoogleSheet(targetUrl);
+      setCsvHeaders(res.headers);
+      setRecipients(res.recipients);
+      setAvailableTags(res.available_tags);
+      setCsvFileName(res.sheet_title);
+      setActiveSheetUrl(targetUrl);
+      setGoogleSheetUrl(targetUrl);
+      setDetectedColumnsInfo({
+        emailColumn: res.email_column,
+        nameColumn: res.name_column,
+      });
+      setIsCsvPromptOpen(false);
+      setIsComposeOpen(true);
+      setIsMaximized(true);
+      setIsMinimized(false);
+      setShowCsvPreview(true);
+      setToast({
+        message: `Imported ${res.valid_recipients} recipients from "${res.sheet_title}" (Email: ${res.email_column}${
+          res.name_column ? `, Name: ${res.name_column}` : ''
+        })`,
+        type: 'success',
+      });
+      setTimeout(() => setToast(null), 5000);
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail;
+      const msg =
+        typeof detail === 'string'
+          ? detail
+          : err?.message || 'Failed to import Google Sheet. Ensure link sharing is enabled.';
+      setSheetImportError(msg);
+      if (!isCsvPromptOpen) {
+        setToast({ message: msg, type: 'error' });
+        setTimeout(() => setToast(null), 5000);
+      }
+    } finally {
+      setIsFetchingSheet(false);
+    }
+  };
 
   // Process a File object
   const processCSVFile = (file: File) => {
@@ -357,45 +434,101 @@ export default function MailMerge() {
       return res;
     };
 
-    const headers = splitLine(lines[0]).map((h) => h.replace(/^["']|["']$/g, '').trim());
+    const headers = splitLine(lines[0]).map(
+      (h, idx) => h.replace(/^["']|["']$/g, '').trim() || `Column ${idx + 1}`,
+    );
+    const parsedDataLines = lines
+      .slice(1)
+      .map((ln) => splitLine(ln).map((c) => c.replace(/^["']|["']$/g, '').trim()));
 
-    // Find email column
-    let emailIdx = headers.findIndex((h) => /^(email|e-mail|mail|email_id|email_address)$/i.test(h));
-    if (emailIdx === -1) emailIdx = headers.findIndex((h) => /email/i.test(h));
+    // Auto-detect email column by header AND verify against cell values
+    const extractEmail = (cell: string): string => {
+      if (!cell) return '';
+      const trimmed = cell.trim();
+      if (!trimmed.includes(' ') && trimmed.includes('@')) return trimmed;
+      const m = trimmed.match(/([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9.-]+)/);
+      return m ? m[1] : '';
+    };
+
+    const emailHitsPerCol = headers.map((_, colIdx) =>
+      parsedDataLines.reduce((acc, row) => acc + (extractEmail(row[colIdx] || '') ? 1 : 0), 0),
+    );
+    const bestValueCol = emailHitsPerCol.reduce(
+      (bestIdx, hits, idx) => (hits > (emailHitsPerCol[bestIdx] ?? 0) ? idx : bestIdx),
+      0,
+    );
+
+    let emailIdx = headers.findIndex((h) =>
+      /^(email|e-mail|mail|email_id|email_address|work_email|official_email|contact_email)$/i.test(h),
+    );
+    if (emailIdx === -1) emailIdx = headers.findIndex((h) => /email|\bmail\b/i.test(h));
+    if ((emailIdx === -1 || emailHitsPerCol[emailIdx] === 0) && emailHitsPerCol[bestValueCol] > 0) {
+      emailIdx = bestValueCol;
+    }
     if (emailIdx === -1) emailIdx = 0;
 
     // Find name column
-    let nameIdx = headers.findIndex((h) => /^(name|full_name|contact_name|recipient)$/i.test(h));
-    if (nameIdx === -1) nameIdx = headers.findIndex((h) => /name/i.test(h));
+    let nameIdx = headers.findIndex(
+      (h, idx) => idx !== emailIdx && /^(name|full_name|first_name|contact_name|recipient|poc_name)$/i.test(h),
+    );
+    if (nameIdx === -1) {
+      nameIdx = headers.findIndex((h, idx) => idx !== emailIdx && /^(poc|contact_person|founder)$/i.test(h));
+    }
+    if (nameIdx === -1) {
+      nameIdx = headers.findIndex(
+        (h, idx) => idx !== emailIdx && /name/i.test(h) && !/company|org|domain/i.test(h),
+      );
+    }
+    if (nameIdx === -1) {
+      nameIdx = headers.findIndex((h, idx) => idx !== emailIdx && /name/i.test(h));
+    }
 
     const rows: RecipientRow[] = [];
-    const tags = new Set<string>();
+    const headerTags = headers.map((h, idx) => normalizeHeaderTag(h, idx));
+    const tagSet = new Set<string>(['name', 'email', ...headerTags]);
 
-    headers.forEach((h) => {
-      const clean = h.toLowerCase().replace(/[^a-z0-9_]/g, '_');
-      tags.add(clean);
-    });
-
-    for (let i = 1; i < lines.length; i++) {
-      const cols = splitLine(lines[i]).map((c) => c.replace(/^["']|["']$/g, '').trim());
-      const email = cols[emailIdx] || '';
+    for (let i = 0; i < parsedDataLines.length; i++) {
+      const cols = parsedDataLines[i];
+      const email = extractEmail(cols[emailIdx] || '');
       if (!email || !email.includes('@')) continue;
 
-      const name = nameIdx !== -1 && cols[nameIdx] ? cols[nameIdx] : email.split('@')[0];
-      const custom_fields: Record<string, string> = {};
+      const rawName = nameIdx !== -1 && cols[nameIdx] ? cols[nameIdx] : '';
+      const name = rawName || email.split('@')[0];
+      const custom_fields: Record<string, string> = {
+        email,
+        name,
+      };
 
       headers.forEach((h, idx) => {
-        const cleanKey = h.toLowerCase().replace(/[^a-z0-9_]/g, '_');
-        custom_fields[cleanKey] = cols[idx] || '';
+        const val = cols[idx] || '';
+        const cleanKey = headerTags[idx];
+        custom_fields[cleanKey] = val;
+        const legacyKey = h.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+        if (legacyKey && !(legacyKey in custom_fields)) {
+          custom_fields[legacyKey] = val;
+        }
       });
+
+      custom_fields.email = email;
+      if (rawName) custom_fields.name = rawName;
 
       rows.push({ email, name, custom_fields });
     }
 
+    if (rows.length === 0) {
+      alert('No valid email addresses were detected in the uploaded CSV.');
+      return;
+    }
+
     setCsvHeaders(headers);
     setRecipients(rows);
-    setAvailableTags(Array.from(tags));
+    setAvailableTags(Array.from(tagSet));
     setCsvFileName(filename);
+    setActiveSheetUrl(null);
+    setDetectedColumnsInfo({
+      emailColumn: headers[emailIdx] || 'Email',
+      nameColumn: nameIdx !== -1 ? headers[nameIdx] : null,
+    });
     setIsCsvPromptOpen(false);
     setIsComposeOpen(true);
     setIsMaximized(true);
@@ -787,82 +920,194 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         </div>
       </div>
 
-      {/* STEP 1: CSV UPLOAD PROMPT MODAL (after clicking "Send Mails") */}
+      {/* STEP 1: RECIPIENT IMPORT MODAL (CSV File OR Google Sheet Link) */}
       {isCsvPromptOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200">
             {/* Modal Header */}
             <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-sm">Send Mails</span>
+                <span className="font-semibold text-sm">Import Recipients for Mail Merge</span>
               </div>
               <button
                 type="button"
                 onClick={() => setIsCsvPromptOpen(false)}
-                className="text-slate-300 hover:text-white text-lg leading-none cursor-pointer"
+                className="text-slate-300 hover:text-white p-1 rounded-md hover:bg-white/10 transition-colors cursor-pointer"
                 title="Close"
+                aria-label="Close"
               >
-                &times;
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
               </button>
             </div>
 
-            {/* Modal Body */}
-            <div className="p-6 space-y-5">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900">
-                  Upload CSV File of Mails
-                </h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  Attach your recipient list (.csv) first. Once uploaded, it will open in full screen so you can review the contacts and write your mail draft.
-                </p>
-              </div>
-
-              {/* Drag & Drop Zone */}
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDraggingCsv(true);
-                }}
-                onDragLeave={() => setIsDraggingCsv(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDraggingCsv(false);
-                  const file = e.dataTransfer.files?.[0];
-                  if (file && file.name.toLowerCase().endsWith('.csv')) {
-                    processCSVFile(file);
-                  } else if (file) {
-                    alert('Please upload a valid .csv file.');
-                  }
-                }}
-                onClick={() => fileInputRef.current?.click()}
-                className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
-                  isDraggingCsv
-                    ? 'border-[#0b57d0] bg-blue-50/70'
-                    : 'border-slate-300 hover:border-[#0b57d0] hover:bg-slate-50/80'
-                }`}
-              >
-                <div className="w-12 h-12 rounded-full bg-[#e8f0fe] text-[#0b57d0] mx-auto flex items-center justify-center mb-3">
-                  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-                  </svg>
-                </div>
-                <p className="text-sm font-semibold text-slate-800">
-                  Click to upload CSV file or drag &amp; drop
-                </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Supports columns like <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Email</code>, <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Name</code>, <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Company</code>
-                </p>
+            {/* Source Switcher Tabs: CSV Upload vs Google Sheet Link */}
+            <div className="px-6 pt-5">
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    fileInputRef.current?.click();
+                  onClick={() => {
+                    setImportSourceTab('csv');
+                    setSheetImportError(null);
                   }}
-                  className="mt-4 inline-flex items-center gap-2 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xs cursor-pointer"
+                  className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    importSourceTab === 'csv'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  Choose CSV File
+                  <svg className="w-4 h-4 text-[#0b57d0]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                  </svg>
+                  <span>Upload CSV File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportSourceTab('gsheet');
+                    setSheetImportError(null);
+                  }}
+                  className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    importSourceTab === 'gsheet'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <svg className="w-4 h-4 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 01-1.125-1.125M3.375 19.5h7.5c.621 0 1.125-.504 1.125-1.125m-9.75 0V5.625m0 12.75v-1.5c0-.621.504-1.125 1.125-1.125m18.375 2.625V5.625m0 12.75c0 .621-.504 1.125-1.125 1.125m1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125m0 3.75h-7.5A1.125 1.125 0 0112 18.375m9.75-12.75c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125m19.5 0v1.5c0 .621-.504 1.125-1.125 1.125M2.25 5.625v1.5c0 .621.504 1.125 1.125 1.125m0 0h17.25m-17.25 0h7.5c.621 0 1.125.504 1.125 1.125M3.375 8.25c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125m17.25-3.75h-7.5c-.621 0-1.125.504-1.125 1.125m8.625-1.125c.621 0 1.125.504 1.125 1.125v1.5c0 .621-.504 1.125-1.125 1.125m-17.25 0h7.5m-7.5 0c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125M12 10.875v-1.5m0 1.5c0 .621-.504 1.125-1.125 1.125M12 10.875c0 .621.504 1.125 1.125 1.125m-2.25 0c.621 0 1.125.504 1.125 1.125M13.125 12h7.5m-7.5 0c-.621 0-1.125.504-1.125 1.125M20.625 12c.621 0 1.125.504 1.125 1.125v1.5c0 .621-.504 1.125-1.125 1.125m-17.25 0h7.5M12 14.625v-1.5m0 1.5c0 .621-.504 1.125-1.125 1.125M12 14.625c0 .621.504 1.125 1.125 1.125m-2.25 0c.621 0 1.125.504 1.125 1.125m0 1.5v-1.5m0 0c0-.621.504-1.125 1.125-1.125m0 0h7.5" />
+                  </svg>
+                  <span>Google Sheet Link</span>
                 </button>
               </div>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-6 pt-4 space-y-5">
+              {importSourceTab === 'csv' ? (
+                <>
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Upload CSV File of Recipients
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Attach your recipient list (.csv). Columns and personalization tags are detected automatically and opened alongside the composer.
+                    </p>
+                  </div>
+
+                  {/* Drag & Drop Zone */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDraggingCsv(true);
+                    }}
+                    onDragLeave={() => setIsDraggingCsv(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingCsv(false);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file && file.name.toLowerCase().endsWith('.csv')) {
+                        processCSVFile(file);
+                      } else if (file) {
+                        alert('Please upload a valid .csv file.');
+                      }
+                    }}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`border-2 border-dashed rounded-xl p-7 text-center cursor-pointer transition-all ${
+                      isDraggingCsv
+                        ? 'border-[#0b57d0] bg-blue-50/70'
+                        : 'border-slate-300 hover:border-[#0b57d0] hover:bg-slate-50/80'
+                    }`}
+                  >
+                    <div className="w-12 h-12 rounded-full bg-[#e8f0fe] text-[#0b57d0] mx-auto flex items-center justify-center mb-3">
+                      <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                      </svg>
+                    </div>
+                    <p className="text-sm font-semibold text-slate-800">
+                      Click to upload CSV file or drag and drop
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Auto-detects <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Email</code>, <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Name</code>, <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Company</code>, and any custom columns
+                    </p>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        fileInputRef.current?.click();
+                      }}
+                      className="mt-4 inline-flex items-center gap-2 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-sm cursor-pointer transition-colors"
+                    >
+                      Choose CSV File
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Import from Google Sheets Link
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Paste your shared Google Sheet link below. Every column, email address, recipient name, and merge variable will be detected automatically.
+                    </p>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Google Sheet URL
+                      </label>
+                      <input
+                        type="url"
+                        value={googleSheetUrl}
+                        onChange={(e) => {
+                          setGoogleSheetUrl(e.target.value);
+                          if (sheetImportError) setSheetImportError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleGoogleSheetImport();
+                          }
+                        }}
+                        placeholder="https://docs.google.com/spreadsheets/d/.../edit?usp=sharing"
+                        autoFocus
+                        className="w-full px-3.5 py-2.5 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900 placeholder-slate-400"
+                      />
+                    </div>
+
+                    <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 p-3 text-[11px] text-emerald-900 space-y-1">
+                      <div className="font-semibold text-emerald-950">Quick sharing check</div>
+                      <p className="text-emerald-800 leading-relaxed">
+                        In Google Sheets, click <strong>Share</strong> and set General access to <strong>Anyone with the link (Viewer)</strong>. Specific tabs (<code className="bg-white/80 px-1 rounded">#gid=...</code>) are supported automatically.
+                      </p>
+                    </div>
+
+                    {sheetImportError && (
+                      <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700">
+                        {sheetImportError}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isFetchingSheet || !googleSheetUrl.trim()}
+                      onClick={() => handleGoogleSheetImport()}
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-semibold shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {isFetchingSheet ? (
+                        <>
+                          <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                          <span>Fetching and detecting columns...</span>
+                        </>
+                      ) : (
+                        <span>Auto-Detect &amp; Open Mail Merge</span>
+                      )}
+                    </button>
+                  </div>
+                </>
+              )}
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
                 <button
@@ -870,7 +1115,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   onClick={loadSampleDataset}
                   className="text-blue-600 hover:underline font-medium cursor-pointer"
                 >
-                  Or load sample contacts (4) &rarr;
+                  Load sample contacts (4)
                 </button>
                 <button
                   type="button"
@@ -958,26 +1203,42 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                         <svg className="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                         </svg>
-                        <span className="truncate">{csvFileName || 'Attached CSV'}</span>
+                        <span className="truncate">{csvFileName || (activeSheetUrl ? 'Google Sheet' : 'Attached CSV')}</span>
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {recipients.length} valid recipient{recipients.length === 1 ? '' : 's'} loaded
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {recipients.length} valid recipient{recipients.length === 1 ? '' : 's'}
+                        {detectedColumnsInfo ? ` · Email: ${detectedColumnsInfo.emailColumn}` : ''}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {activeSheetUrl && (
+                        <button
+                          type="button"
+                          disabled={isFetchingSheet}
+                          onClick={() => handleGoogleSheetImport(activeSheetUrl)}
+                          className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded transition-colors cursor-pointer"
+                          title="Re-sync latest rows from Google Sheets"
+                        >
+                          {isFetchingSheet ? 'Syncing...' : 'Sync'}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => fileInputRef.current?.click()}
+                        onClick={() => {
+                          setSheetImportError(null);
+                          setImportSourceTab(activeSheetUrl ? 'gsheet' : 'csv');
+                          setIsCsvPromptOpen(true);
+                        }}
                         className="text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
                       >
-                        Change CSV
+                        Change
                       </button>
                       <button
                         type="button"
                         onClick={() => setShowCsvPreview(false)}
                         className="text-[11px] text-slate-500 hover:text-slate-800 px-1.5 py-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
-                        title="Hide CSV Table"
+                        title="Hide Recipients Table"
                       >
                         Hide
                       </button>
@@ -1009,12 +1270,13 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                           <tr key={`${rec.email}-${idx}`} className="even:bg-slate-50/40 hover:bg-blue-50/50 transition-colors">
                             <td className="py-2 px-3 text-slate-400 font-mono text-[11px]">{idx + 1}</td>
                             {csvHeaders.length > 0 ? (
-                              csvHeaders.map((h) => {
-                                const key = h.toLowerCase().replace(/[^a-z0-9_]/g, '_');
-                                const val = rec.custom_fields[key] ?? '';
+                              csvHeaders.map((h, hIdx) => {
+                                const normKey = normalizeHeaderTag(h, hIdx);
+                                const legacyKey = h.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+                                const val = rec.custom_fields[normKey] ?? rec.custom_fields[legacyKey] ?? '';
                                 return (
                                   <td key={h} className="py-2 px-3 text-slate-700 whitespace-nowrap max-w-[180px] truncate" title={val}>
-                                    {val || <span className="text-slate-300">&mdash;</span>}
+                                    {val || <span className="text-slate-300">-</span>}
                                   </td>
                                 );
                               })
@@ -1041,8 +1303,14 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                     {recipients.length > 0 ? (
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="inline-flex items-center gap-1.5 bg-[#e0e7ff] text-[#3730a3] border border-[#c7d2fe] px-2.5 py-1 rounded-full text-xs font-medium">
-                          <span>{csvFileName || 'CSV Recipients'}</span>
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                            activeSheetUrl
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-[#e0e7ff] text-[#3730a3] border border-[#c7d2fe]'
+                          }`}
+                        >
+                          <span>{csvFileName || (activeSheetUrl ? 'Google Sheet' : 'CSV Recipients')}</span>
                           <span className="font-bold">({recipients.length} recipients)</span>
                           <button
                             type="button"
@@ -1050,11 +1318,16 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                               setRecipients([]);
                               setCsvHeaders([]);
                               setCsvFileName('');
+                              setActiveSheetUrl(null);
+                              setDetectedColumnsInfo(null);
                             }}
-                            className="hover:text-rose-600 font-bold ml-1 cursor-pointer"
+                            className="hover:text-rose-600 ml-1 cursor-pointer"
                             title="Remove recipients"
+                            aria-label="Remove recipients"
                           >
-                            &times;
+                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                            </svg>
                           </button>
                         </span>
 
@@ -1071,10 +1344,14 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                         <button
                           type="button"
-                          onClick={() => fileInputRef.current?.click()}
+                          onClick={() => {
+                            setSheetImportError(null);
+                            setImportSourceTab(activeSheetUrl ? 'gsheet' : 'csv');
+                            setIsCsvPromptOpen(true);
+                          }}
                           className="text-xs text-blue-600 hover:underline cursor-pointer"
                         >
-                          Change CSV
+                          Change Source
                         </button>
                       </div>
                     ) : (
@@ -1088,6 +1365,17 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
                           </svg>
                           <span>Upload CSV</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSheetImportError(null);
+                            setImportSourceTab('gsheet');
+                            setIsCsvPromptOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-md text-xs font-medium border border-emerald-200 transition-colors cursor-pointer"
+                        >
+                          <span>Google Sheet Link</span>
                         </button>
                         <button
                           type="button"

@@ -206,6 +206,25 @@ export interface MailMergeRecipient {
   custom_fields?: Record<string, unknown>;
 }
 
+export interface GoogleSheetImportResponse {
+  ok: boolean;
+  sheet_title: string;
+  spreadsheet_id: string;
+  gid?: string | null;
+  headers: string[];
+  email_column: string;
+  name_column?: string | null;
+  available_tags: string[];
+  recipients: Array<{
+    email: string;
+    name: string;
+    custom_fields: Record<string, string>;
+  }>;
+  total_rows: number;
+  valid_recipients: number;
+  skipped_rows: number;
+}
+
 export interface MailMergePreviewRequest {
   subject_template: string;
   body_template: string;

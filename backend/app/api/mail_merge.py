@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import logging
 import re
 import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -149,6 +154,419 @@ def verify_recipients_endpoint(payload: VerifyRecipientsPayload):
             "duplicates": [],
         }
     return verify_recipients_list(payload.recipients)
+
+
+_EMAIL_CELL_RE = re.compile(r"([a-zA-Z0-9_.+\-]+@[a-zA-Z0-9\-]+\.[a-zA-Z0-9.\-]+)")
+_HEADER_KEYWORDS_RE = re.compile(
+    r"\b(email|e-mail|mail|name|company|organization|org|poc|contact|role|title|designation|phone|linkedin|website|city|college)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_tag_key(header: str, fallback_idx: int = 0) -> str:
+    cleaned = re.sub(r"[^a-z0-9_]", "_", (header or "").strip().lower())
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    return cleaned or f"column_{fallback_idx + 1}"
+
+
+def _extract_email_from_cell(raw: str) -> str:
+    if not raw:
+        return ""
+    val = raw.strip().strip("\"'")
+    if " " not in val and "@" in val and "." in val.partition("@")[2]:
+        return val
+    m = _EMAIL_CELL_RE.search(val)
+    return m.group(1).strip() if m else ""
+
+
+def _build_google_sheet_csv_urls(raw_url: str) -> tuple[list[str], str, Optional[str]]:
+    url_str = (raw_url or "").strip()
+    if not url_str:
+        raise HTTPException(400, "Please provide a Google Sheets link.")
+    if url_str.startswith("docs.google.com/"):
+        url_str = "https://" + url_str
+
+    parsed = urllib.parse.urlparse(url_str)
+    if parsed.scheme not in {"http", "https"} or (parsed.hostname or "").lower() != "docs.google.com":
+        raise HTTPException(
+            400,
+            "Invalid Google Sheets URL. Expected a link from docs.google.com/spreadsheets/...",
+        )
+
+    query_params = urllib.parse.parse_qs(parsed.query)
+    gid: Optional[str] = (query_params.get("gid") or [None])[0]
+    if not gid and parsed.fragment:
+        frag_match = re.search(r"(?:^|[?&])gid=(\d+)", parsed.fragment)
+        if frag_match:
+            gid = frag_match.group(1)
+
+    # 1. Published-to-web link: /spreadsheets/d/e/<PUB_ID>/...
+    pub_match = re.search(r"/spreadsheets/d/e/([a-zA-Z0-9\-_]+)", parsed.path)
+    if pub_match:
+        pub_id = pub_match.group(1)
+        params = {"output": "csv"}
+        if gid:
+            params["gid"] = gid
+            params["single"] = "true"
+        export_url = f"https://docs.google.com/spreadsheets/d/e/{pub_id}/pub?{urllib.parse.urlencode(params)}"
+        return [export_url], pub_id, gid
+
+    # 2. Standard spreadsheet link: /spreadsheets/d/<SHEET_ID>/...
+    sheet_match = re.search(r"/spreadsheets/d/([a-zA-Z0-9\-_]+)", parsed.path)
+    if not sheet_match:
+        raise HTTPException(
+            400,
+            "Could not detect a Google Spreadsheet ID in the link. Copy the full URL from your browser address bar or Share menu.",
+        )
+
+    sheet_id = sheet_match.group(1)
+    gid_suffix = f"&gid={urllib.parse.quote(gid)}" if gid else ""
+    urls = [
+        f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv{gid_suffix}",
+        f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv{gid_suffix}",
+    ]
+    return urls, sheet_id, gid
+
+
+def _extract_filename_from_disposition(content_disp: str) -> Optional[str]:
+    if not content_disp:
+        return None
+    utf8_match = re.search(r"filename\*=UTF-8''([^;\r\n]+)", content_disp, re.IGNORECASE)
+    if utf8_match:
+        name = urllib.parse.unquote(utf8_match.group(1)).strip().strip("\"'")
+    else:
+        std_match = re.search(r'filename="?([^";\r\n]+)"?', content_disp, re.IGNORECASE)
+        name = std_match.group(1).strip() if std_match else ""
+    if not name:
+        return None
+    if name.lower().endswith(".csv"):
+        name = name[:-4]
+    return name.strip() or None
+
+
+def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
+    cleaned_text = csv_text.lstrip("\ufeff").strip()
+    if not cleaned_text:
+        raise HTTPException(400, "The Google Sheet appears to be empty.")
+
+    sample = "\n".join(cleaned_text.splitlines()[:10])
+    delimiter = ","
+    try:
+        sniffed = csv.Sniffer().sniff(sample, delimiters=",\t;")
+        delimiter = sniffed.delimiter
+    except Exception:
+        delimiter = ","
+
+    reader = csv.reader(io.StringIO(cleaned_text), delimiter=delimiter)
+    non_empty_rows: list[list[str]] = []
+    for raw_row in reader:
+        trimmed = [cell.strip() for cell in raw_row]
+        if any(trimmed):
+            non_empty_rows.append(trimmed)
+
+    if not non_empty_rows:
+        raise HTTPException(400, "The Google Sheet contains no data rows.")
+
+    max_cols = max(len(r) for r in non_empty_rows)
+    padded_rows = [r + [""] * (max_cols - len(r)) for r in non_empty_rows]
+
+    # Check if row 0 itself already contains an email (headerless sheet)
+    row0_has_email = any(bool(_extract_email_from_cell(c)) for c in padded_rows[0])
+    header_idx = 0
+
+    if row0_has_email:
+        # Synthesize headers when user omitted a header row
+        headers = []
+        email_col_guess = next(
+            (idx for idx, c in enumerate(padded_rows[0]) if _extract_email_from_cell(c)),
+            0,
+        )
+        name_assigned = False
+        for idx in range(max_cols):
+            if idx == email_col_guess:
+                headers.append("Email")
+            elif not name_assigned:
+                headers.append("Name")
+                name_assigned = True
+            else:
+                headers.append(f"Column {idx + 1}")
+        data_rows = padded_rows
+    else:
+        # Auto-detect true header row (handles sheets with title banner rows at top)
+        best_idx = 0
+        best_score = -1
+        scan_limit = min(10, len(padded_rows) - 1)
+        for idx in range(max(1, scan_limit)):
+            cand = padded_rows[idx]
+            if any(bool(_extract_email_from_cell(c)) for c in cand):
+                continue
+            non_blank_cells = sum(1 for c in cand if c)
+            keyword_hits = sum(1 for c in cand if _HEADER_KEYWORDS_RE.search(c))
+            next_rows = padded_rows[idx + 1 : idx + 8]
+            next_has_emails = sum(
+                1 for nr in next_rows if any(bool(_extract_email_from_cell(c)) for c in nr)
+            )
+            score = (keyword_hits * 5) + (non_blank_cells * 2) + (next_has_emails * 3)
+            if idx == 0:
+                score += 2  # slight tie-breaker preference for first row
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+
+        header_idx = best_idx
+        raw_headers = padded_rows[header_idx]
+        data_rows = padded_rows[header_idx + 1 :]
+
+        # Trim trailing columns that are completely empty in both header and data
+        used_col_indices = [
+            col_i
+            for col_i in range(max_cols)
+            if raw_headers[col_i] or any(dr[col_i] for dr in data_rows)
+        ]
+        if not used_col_indices:
+            raise HTTPException(400, "No usable columns found in Google Sheet.")
+
+        headers = []
+        seen_headers: dict[str, int] = {}
+        for pos, col_i in enumerate(used_col_indices):
+            h = raw_headers[col_i].strip() or f"Column {pos + 1}"
+            lower_h = h.lower()
+            if lower_h in seen_headers:
+                seen_headers[lower_h] += 1
+                h = f"{h} {seen_headers[lower_h]}"
+            else:
+                seen_headers[lower_h] = 1
+            headers.append(h)
+
+        data_rows = [[dr[col_i] for col_i in used_col_indices] for dr in data_rows]
+
+    if not data_rows:
+        raise HTTPException(
+            400,
+            "Google Sheet has column headers, but no contact rows were found below them.",
+        )
+
+    num_cols = len(headers)
+
+    # Auto-detect email column by header name + cell value verification
+    email_hits_per_col = [
+        sum(1 for dr in data_rows if bool(_extract_email_from_cell(dr[c_i])))
+        for c_i in range(num_cols)
+    ]
+    best_value_email_col = (
+        max(range(num_cols), key=lambda i: email_hits_per_col[i])
+        if any(h > 0 for h in email_hits_per_col)
+        else -1
+    )
+
+    email_idx = next(
+        (
+            i
+            for i, h in enumerate(headers)
+            if re.match(
+                r"^(email|e-mail|mail|email_id|email_address|e_mail|work_email|official_email|contact_email|recipient_email)$",
+                h.strip(),
+                re.IGNORECASE,
+            )
+        ),
+        -1,
+    )
+    if email_idx == -1:
+        email_idx = next(
+            (i for i, h in enumerate(headers) if re.search(r"email|\bmail\b", h, re.IGNORECASE)),
+            -1,
+        )
+    # If header-matched column actually has 0 emails while another column has real emails, trust the data!
+    if (email_idx == -1 or email_hits_per_col[email_idx] == 0) and best_value_email_col != -1:
+        email_idx = best_value_email_col
+    if email_idx == -1:
+        email_idx = 0
+
+    # Auto-detect name column
+    name_idx = next(
+        (
+            i
+            for i, h in enumerate(headers)
+            if i != email_idx
+            and re.match(
+                r"^(name|full_name|fullname|first_name|firstname|contact_name|recipient|recipient_name|person_name|poc_name)$",
+                h.strip(),
+                re.IGNORECASE,
+            )
+        ),
+        -1,
+    )
+    if name_idx == -1:
+        name_idx = next(
+            (
+                i
+                for i, h in enumerate(headers)
+                if i != email_idx
+                and re.match(r"^(poc|contact_person|person|founder|lead)$", h.strip(), re.IGNORECASE)
+            ),
+            -1,
+        )
+    if name_idx == -1:
+        name_idx = next(
+            (
+                i
+                for i, h in enumerate(headers)
+                if i != email_idx
+                and re.search(r"name", h, re.IGNORECASE)
+                and not re.search(r"company|org|domain|file", h, re.IGNORECASE)
+            ),
+            -1,
+        )
+    if name_idx == -1:
+        name_idx = next(
+            (i for i, h in enumerate(headers) if i != email_idx and re.search(r"name", h, re.IGNORECASE)),
+            -1,
+        )
+
+    header_tags = [_normalize_tag_key(h, idx) for idx, h in enumerate(headers)]
+    tag_list: list[str] = []
+    for t in ["name", "email", *header_tags]:
+        if t and t not in tag_list:
+            tag_list.append(t)
+
+    recipients: list[dict[str, Any]] = []
+    skipped_rows = 0
+
+    for dr in data_rows:
+        extracted_email = _extract_email_from_cell(dr[email_idx] if email_idx < len(dr) else "")
+        if not extracted_email or "@" not in extracted_email:
+            skipped_rows += 1
+            continue
+
+        raw_name = dr[name_idx].strip() if (name_idx != -1 and name_idx < len(dr)) else ""
+        resolved_name = raw_name or extracted_email.split("@")[0]
+
+        custom_fields: dict[str, str] = {
+            "email": extracted_email,
+            "name": resolved_name,
+        }
+        for c_i, h in enumerate(headers):
+            val = dr[c_i].strip() if c_i < len(dr) else ""
+            norm_key = header_tags[c_i]
+            custom_fields[norm_key] = val
+            # Also store legacy direct non-alnum replacement key for 100% table compatibility
+            legacy_key = re.sub(r"[^a-z0-9_]", "_", h.lower())
+            if legacy_key and legacy_key not in custom_fields:
+                custom_fields[legacy_key] = val
+
+        custom_fields["email"] = extracted_email
+        if raw_name:
+            custom_fields["name"] = raw_name
+
+        recipients.append({
+            "email": extracted_email,
+            "name": resolved_name,
+            "custom_fields": custom_fields,
+        })
+
+    if not recipients:
+        raise HTTPException(
+            400,
+            f"No valid email addresses were detected in '{sheet_title}'. Ensure your sheet has a column containing recipient emails.",
+        )
+
+    return {
+        "ok": True,
+        "sheet_title": sheet_title,
+        "headers": headers,
+        "email_column": headers[email_idx] if 0 <= email_idx < len(headers) else "Email",
+        "name_column": headers[name_idx] if 0 <= name_idx < len(headers) else None,
+        "available_tags": tag_list,
+        "recipients": recipients,
+        "total_rows": len(data_rows),
+        "valid_recipients": len(recipients),
+        "skipped_rows": skipped_rows,
+    }
+
+
+class GoogleSheetFetchPayload(BaseModel):
+    sheet_url: str
+
+
+@router.post("/fetch-google-sheet")
+def fetch_google_sheet_endpoint(payload: GoogleSheetFetchPayload):
+    """Fetch a shared Google Sheet link directly, auto-detect columns, email, name,
+    and merge tags, and return parsed mail-merge recipients ready for outreach.
+    """
+    export_urls, sheet_id, gid = _build_google_sheet_csv_urls(payload.sheet_url)
+
+    csv_bytes: Optional[bytes] = None
+    sheet_title: Optional[str] = None
+    last_err: Optional[str] = None
+
+    for candidate_url in export_urls:
+        req = urllib.request.Request(
+            candidate_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; MailMergePortal/1.0)",
+                "Accept": "text/csv,text/plain,*/*",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                content_type = (resp.headers.get("Content-Type") or "").lower()
+                final_url = (resp.geturl() or "").lower()
+                raw_data = resp.read(10 * 1024 * 1024 + 1)
+                if len(raw_data) > 10 * 1024 * 1024:
+                    raise HTTPException(400, "Google Sheet exceeds the 10 MB import limit.")
+
+                preview_head = raw_data[:512].lstrip().lower()
+                if (
+                    "accounts.google.com" in final_url
+                    or "text/html" in content_type
+                    or preview_head.startswith(b"<!doctype html")
+                    or preview_head.startswith(b"<html")
+                ):
+                    last_err = "private_or_html"
+                    continue
+
+                csv_bytes = raw_data
+                disp = resp.headers.get("Content-Disposition") or ""
+                sheet_title = _extract_filename_from_disposition(disp)
+                break
+        except HTTPException:
+            raise
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                last_err = "private_or_html"
+            elif e.code == 404:
+                raise HTTPException(
+                    404,
+                    "Google Sheet not found (404). Please check that the spreadsheet link is valid.",
+                )
+            else:
+                last_err = f"HTTP {e.code}"
+        except urllib.error.URLError as e:
+            last_err = f"Network error reaching Google Sheets: {e.reason}"
+        except Exception as e:
+            last_err = str(e)
+
+    if csv_bytes is None:
+        if last_err == "private_or_html":
+            raise HTTPException(
+                400,
+                "This Google Sheet is restricted. Open the sheet → click Share → set General access to 'Anyone with the link' (Viewer), then import again.",
+            )
+        raise HTTPException(
+            400,
+            f"Unable to load Google Sheet ({last_err or 'unknown error'}). Ensure the link is shared with 'Anyone with the link'.",
+        )
+
+    try:
+        csv_text = csv_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        csv_text = csv_bytes.decode("latin-1", errors="replace")
+
+    resolved_title = sheet_title or f"Google Sheet ({sheet_id[:8]})"
+    result = _parse_sheet_csv_rows(csv_text, resolved_title)
+    result["spreadsheet_id"] = sheet_id
+    result["gid"] = gid
+    return result
 
 
 class AnalyzeSpamPayload(BaseModel):
