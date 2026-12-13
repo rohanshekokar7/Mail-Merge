@@ -61,12 +61,22 @@ export interface CampaignStep {
 export type CampaignStatus = 'draft' | 'active' | 'paused' | 'archived';
 
 export interface CampaignSummary {
-  sent?: number;
+  enrolled?: number;
   recipients?: number;
+  total_sends?: number;
+  sent?: number;
+  pending?: number;
+  failed?: number;
+  skipped?: number;
+  opens?: number;
+  clicks?: number;
+  replies?: number;
+  bounces?: number;
   open_rate?: number;
   click_rate?: number;
   reply_rate?: number;
   registered_rate?: number;
+  next_send_at?: string | null;
 }
 
 export interface Campaign {
@@ -123,6 +133,93 @@ export interface DashboardStats {
   clicks_7d: number;
   replies_7d: number;
   upcoming_queue_count: number;
+}
+
+export interface AnalyticsFilterParams {
+  days?: number;
+  date_from?: string;
+  date_to?: string;
+  campaign_id?: number | '';
+  status?: CampaignStatus | '';
+  stage?: Stage | '';
+  delivery_status?: 'pending' | 'sent' | 'failed' | 'skipped' | '';
+  source?: string;
+  search?: string;
+}
+
+export interface AnalyticsDailyPoint {
+  date: string;
+  sent: number;
+  opened: number;
+  clicked: number;
+  replied: number;
+  failed: number;
+}
+
+export interface AnalyticsCampaignBreakdown {
+  id: number;
+  name: string;
+  status: string;
+  created_at: string;
+  owner_name: string;
+  owner_email?: string | null;
+  enrolled: number;
+  sent: number;
+  pending: number;
+  failed: number;
+  opens: number;
+  clicks: number;
+  replies: number;
+  open_rate: number;
+  click_rate: number;
+  reply_rate: number;
+}
+
+export interface AnalyticsActivityItem {
+  id: number;
+  type: EventType;
+  created_at: string;
+  contact_id: number;
+  contact_email: string;
+  contact_name: string | null;
+  campaign_id: number | null;
+  campaign_name: string | null;
+  snippet?: string | null;
+}
+
+export interface AnalyticsResponse {
+  kpis: {
+    total_campaigns: number;
+    total_contacts: number;
+    total_sends: number;
+    sent_count: number;
+    pending_count: number;
+    failed_count: number;
+    skipped_count: number;
+    sends_today: number;
+    unique_opens: number;
+    total_opens: number;
+    unique_clicks: number;
+    total_clicks: number;
+    unique_replies: number;
+    total_replies: number;
+    bounced_count: number;
+    unsubscribed_count: number;
+    open_rate: number;
+    click_rate: number;
+    reply_rate: number;
+    bounce_rate: number;
+    delivery_rate: number;
+  };
+  stage_counts: Record<string, number>;
+  recipient_stage_counts: Record<string, number>;
+  daily_series: AnalyticsDailyPoint[];
+  campaigns_breakdown: AnalyticsCampaignBreakdown[];
+  recent_activity: AnalyticsActivityItem[];
+  filter_options: {
+    campaigns: Array<{ id: number; name: string; status: string }>;
+    sources: string[];
+  };
 }
 
 export type EventType =

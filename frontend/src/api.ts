@@ -7,6 +7,8 @@ import type {
   Contact,
   ContactTimeline,
   DashboardStats,
+  AnalyticsFilterParams,
+  AnalyticsResponse,
   EmailStatus,
   PaginatedContacts,
   RecipientStage,
@@ -51,9 +53,26 @@ http.interceptors.request.use((config) => {
 // Health
 export const getHealth = () => http.get('/api/health').then((r) => r.data);
 
-// Dashboard
+// Dashboard & Filtered Analytics
 export const getDashboard = () =>
   http.get<DashboardStats>('/api/stats/dashboard').then((r) => r.data);
+
+export const getAnalytics = (params: AnalyticsFilterParams = {}) =>
+  http
+    .get<AnalyticsResponse>('/api/stats/analytics', {
+      params: {
+        days: params.days !== undefined ? params.days : undefined,
+        date_from: params.date_from || undefined,
+        date_to: params.date_to || undefined,
+        campaign_id: params.campaign_id || undefined,
+        status: params.status || undefined,
+        stage: params.stage || undefined,
+        delivery_status: params.delivery_status || undefined,
+        source: params.source || undefined,
+        search: params.search || undefined,
+      },
+    })
+    .then((r) => r.data);
 
 // Contacts
 export interface ContactListParams {
