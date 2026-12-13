@@ -13,6 +13,7 @@ import {
   putCampaignSteps,
   resumeCampaign,
   sendSafeBatchNow,
+  syncCampaignSheetNow,
 } from '../api';
 import StatCard from '../components/StatCard';
 import Spinner from '../components/Spinner';
@@ -634,6 +635,10 @@ export default function CampaignDetail() {
   const campaignId = Number(id);
   const [batchSending, setBatchSending] = useState(false);
   const [batchMsg, setBatchMsg] = useState<string | null>(null);
+  const [sheetSyncMsg, setSheetSyncMsg] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const { data: campaign, isLoading } = useQuery({
     queryKey: ['campaign', campaignId],
@@ -658,6 +663,33 @@ export default function CampaignDetail() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['campaign', campaignId] });
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+    },
+  });
+
+  const toggleSheetSync = useMutation({
+    mutationFn: async (enabled: boolean) =>
+      patchCampaign(campaignId, { sheet_sync_enabled: enabled }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['campaign', campaignId] });
+    },
+  });
+
+  const syncSheetMut = useMutation({
+    mutationFn: () => syncCampaignSheetNow(campaignId),
+    onMutate: () => setSheetSyncMsg(null),
+    onSuccess: (res) => {
+      setSheetSyncMsg({
+        kind: 'ok',
+        text: `Synced ${res.updated_rows} row(s) to worksheet "${res.sheet_title}".`,
+      });
+      queryClient.invalidateQueries({ queryKey: ['campaign', campaignId] });
+    },
+    onError: (err: any) => {
+      setSheetSyncMsg({
+        kind: 'err',
+        text: err?.response?.data?.detail || err?.message || 'Google Sheets sync failed.',
+      });
+      queryClient.invalidateQueries({ queryKey: ['campaign', campaignId] });
     },
   });
 
@@ -766,6 +798,77 @@ export default function CampaignDetail() {
       </div>
 
       {/* Delivery Progress Strip */}
+      {campaign.sheet_url && (
+        <div className="bg-emerald-50/70 border border-emerald-200/90 rounded-xl px-4 py-3 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-semibold text-emerald-950">
+                Two-Way Google Sheets Live Tracker
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                  campaign.sheet_sync_enabled
+                    ? 'bg-emerald-200/80 text-emerald-900'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {campaign.sheet_sync_enabled ? 'Live Writeback Active' : 'Writeback Paused'}
+              </span>
+            </div>
+            <p className="text-emerald-800 text-[11px]">
+              Updates <code className="bg-white/80 px-1 rounded">Delivery Status</code>,{' '}
+              <code className="bg-white/80 px-1 rounded">Seen At</code>, and{' '}
+              <code className="bg-white/80 px-1 rounded">Replied</code> directly in your linked Google Sheet.
+              {campaign.sheet_last_synced_at
+                ? ` Last synced ${formatDateTime(campaign.sheet_last_synced_at)}.`
+                : ''}
+            </p>
+            {campaign.sheet_sync_error && (
+              <p className="text-rose-700 text-[11px] font-medium">
+                Sync note: {campaign.sheet_sync_error}
+              </p>
+            )}
+            {sheetSyncMsg && (
+              <p
+                className={`text-[11px] font-medium ${
+                  sheetSyncMsg.kind === 'ok' ? 'text-emerald-800' : 'text-rose-700'
+                }`}
+              >
+                {sheetSyncMsg.text}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(campaign.sheet_sync_enabled)}
+                onChange={(e) => toggleSheetSync.mutate(e.target.checked)}
+                className="h-3.5 w-3.5 accent-emerald-600"
+              />
+              <span>Auto-Sync</span>
+            </label>
+            <button
+              type="button"
+              disabled={syncSheetMut.isPending}
+              onClick={() => syncSheetMut.mutate()}
+              className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+            >
+              {syncSheetMut.isPending ? 'Syncing...' : 'Sync Sheet Now'}
+            </button>
+            <a
+              href={campaign.sheet_url}
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-white border border-emerald-200 hover:bg-emerald-50 text-emerald-900 text-xs font-semibold"
+            >
+              Open Sheet
+            </a>
+          </div>
+        </div>
+      )}
+
       {csvTotal > 0 && (
         <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3 shadow-sm">
           <div className="flex items-center justify-between text-xs mb-1.5">

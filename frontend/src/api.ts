@@ -184,8 +184,24 @@ export const deleteCampaign = (id: number) =>
 
 export const patchCampaign = (
   id: number,
-  body: { status?: string; name?: string; thread_emails?: boolean },
+  body: {
+    status?: string;
+    name?: string;
+    thread_emails?: boolean;
+    sheet_sync_enabled?: boolean;
+  },
 ) => http.patch<Campaign>(`/api/campaigns/${id}`, body).then((r) => r.data);
+
+export const syncCampaignSheetNow = (id: number) =>
+  http
+    .post<{
+      ok: boolean;
+      campaign_id: number;
+      sheet_title: string;
+      updated_rows: number;
+      synced_at: string;
+    }>(`/api/campaigns/${id}/sync-sheet`)
+    .then((r) => r.data);
 
 export const putCampaignSteps = (id: number, steps: CampaignStep[]) =>
   http

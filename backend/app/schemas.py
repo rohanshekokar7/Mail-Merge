@@ -93,6 +93,7 @@ class CampaignUpdate(BaseModel):
     name: Optional[str] = None
     status: Optional[CampaignStatus] = None
     thread_emails: Optional[bool] = None
+    sheet_sync_enabled: Optional[bool] = None
 
 
 class CampaignSummaryOut(BaseModel):
@@ -119,6 +120,10 @@ class CampaignOut(ORMBase):
     name: str
     status: CampaignStatus
     thread_emails: bool
+    sheet_url: Optional[str] = None
+    sheet_sync_enabled: bool = False
+    sheet_last_synced_at: Optional[datetime] = None
+    sheet_sync_error: Optional[str] = None
     created_at: datetime
     steps: list[CampaignStepOut] = []
     summary: Optional[CampaignSummaryOut] = None

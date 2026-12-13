@@ -30,6 +30,7 @@ from ..models import (
 )
 from ..crm.stages import auto_advance_on_event, _skip_pending_sends
 from .oauth import refresh_access_token, list_gmail_messages, get_gmail_message
+from .sheets import enqueue_campaign_sheet_sync
 
 logger = logging.getLogger(__name__)
 _poll_lock = threading.Lock()
@@ -230,6 +231,8 @@ def _record_inbound_message(
             },
         ))
         _unsubscribe_contact(db, contact, send, source="bounce")
+        if enrollment.campaign.sheet_sync_enabled and enrollment.campaign.sheet_id:
+            enqueue_campaign_sheet_sync(enrollment.campaign_id)
         return 1
 
     new_text = _strip_quoted_reply(body_text or "")
@@ -257,6 +260,8 @@ def _record_inbound_message(
     if unsub_match:
         _unsubscribe_contact(db, contact, send, source="reply_keyword")
 
+    if enrollment.campaign.sheet_sync_enabled and enrollment.campaign.sheet_id:
+        enqueue_campaign_sheet_sync(enrollment.campaign_id)
     return 1
 
 

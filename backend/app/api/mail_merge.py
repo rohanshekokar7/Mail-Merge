@@ -28,6 +28,7 @@ from ..models import (
 )
 from ..gmail.send import send_email
 from ..gmail.replies import poll_replies_if_stale
+from ..gmail.sheets import enqueue_campaign_sheet_sync, parse_google_sheet_id_and_gid
 from ..campaigns.scheduler import blast_pending_sends, send_one_now, _sends_today
 from ..campaigns.enroll import _jittered_send_at
 from ..campaigns.window import compute_safe_schedule_plan
@@ -696,6 +697,8 @@ class MailMergeExecuteRequest(BaseModel):
     bcc: Optional[str] = None
     attachments: Optional[list[AttachmentItem]] = None
     draft_id: Optional[int] = None
+    sheet_url: Optional[str] = None
+    sheet_sync_enabled: bool = False
 
 
 @router.post("/execute")
@@ -724,6 +727,9 @@ def execute_mail_merge(
     db.flush()
 
     cleaned_attachments = _validate_attachments(payload.attachments)
+    clean_sheet_url = (payload.sheet_url or "").strip() or None
+    parsed_sheet_id, parsed_sheet_gid = parse_google_sheet_id_and_gid(clean_sheet_url)
+    enable_sheet_sync = bool(payload.sheet_sync_enabled and parsed_sheet_id)
 
     # 2. Create Campaign bound to current_user
     campaign = Campaign(
@@ -732,6 +738,10 @@ def execute_mail_merge(
         thread_emails=False,
         user_id=current_user.id if current_user else None,
         attachments=cleaned_attachments,
+        sheet_url=clean_sheet_url,
+        sheet_id=parsed_sheet_id,
+        sheet_gid=parsed_sheet_gid,
+        sheet_sync_enabled=enable_sheet_sync,
     )
     db.add(campaign)
     db.flush()
@@ -863,6 +873,8 @@ def execute_mail_merge(
 
     db.commit()
     invalidate_analytics_cache()
+    if campaign.sheet_sync_enabled and campaign.sheet_id:
+        enqueue_campaign_sheet_sync(campaign.id)
 
     # 5. Safe sending: cap immediate burst to <=25/hr and user's matured daily quota,
     #    and schedule remaining emails into exact office-hours slots.
@@ -926,6 +938,7 @@ class MailMergeDraftPayload(BaseModel):
     bcc: Optional[str] = None
     source_name: Optional[str] = None
     sheet_url: Optional[str] = None
+    sheet_sync_enabled: bool = False
     headers: list[str] = Field(default_factory=list)
     recipients: list[dict[str, Any]] = Field(default_factory=list)
     available_tags: list[str] = Field(default_factory=lambda: ["name", "email"])
@@ -959,6 +972,7 @@ def _serialize_draft(d: MailMergeDraft, include_full: bool = True) -> dict[str, 
         "bcc": d.bcc,
         "source_name": d.source_name,
         "sheet_url": d.sheet_url,
+        "sheet_sync_enabled": bool(d.sheet_sync_enabled),
         "headers": d.headers if isinstance(d.headers, list) else [],
         "available_tags": d.available_tags if isinstance(d.available_tags, list) else ["name", "email"],
         "recipients_count": len(recips),
@@ -1016,6 +1030,7 @@ def create_mail_merge_draft(
         bcc=(payload.bcc or "").strip() or None,
         source_name=(payload.source_name or "").strip() or None,
         sheet_url=(payload.sheet_url or "").strip() or None,
+        sheet_sync_enabled=bool(payload.sheet_sync_enabled),
         headers=payload.headers or [],
         recipients=payload.recipients or [],
         available_tags=payload.available_tags or ["name", "email"],
@@ -1048,6 +1063,7 @@ def update_mail_merge_draft(
     d.bcc = (payload.bcc or "").strip() or None
     d.source_name = (payload.source_name or "").strip() or None
     d.sheet_url = (payload.sheet_url or "").strip() or None
+    d.sheet_sync_enabled = bool(payload.sheet_sync_enabled)
     d.headers = payload.headers or []
     d.recipients = payload.recipients or []
     d.available_tags = payload.available_tags or ["name", "email"]

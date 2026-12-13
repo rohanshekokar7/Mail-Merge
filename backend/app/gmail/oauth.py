@@ -21,6 +21,7 @@ GOOGLE_SCOPES = " ".join([
     "profile",
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/spreadsheets",
 ])
 
 
@@ -121,10 +122,17 @@ def refresh_access_token(refresh_token: str) -> str:
     return access_token
 
 
-def send_via_gmail_api(refresh_token: str, raw_mime_bytes: bytes) -> tuple[str, str]:
+def send_via_gmail_api(
+    refresh_token: str,
+    raw_mime_bytes: bytes,
+    thread_id: Optional[str] = None,
+) -> tuple[str, str]:
     access_token = refresh_access_token(refresh_token)
     raw_b64 = base64.urlsafe_b64encode(raw_mime_bytes).decode("ascii")
-    payload = json.dumps({"raw": raw_b64}).encode("utf-8")
+    body_obj: dict[str, str] = {"raw": raw_b64}
+    if thread_id and not thread_id.startswith("<"):
+        body_obj["threadId"] = thread_id
+    payload = json.dumps(body_obj).encode("utf-8")
     req = urllib.request.Request(
         GMAIL_SEND_URL,
         data=payload,

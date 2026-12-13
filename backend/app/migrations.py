@@ -26,6 +26,13 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("users", "google_access_token", "VARCHAR(1024)"),
     ("users", "daily_limit", "INTEGER NOT NULL DEFAULT 20"),
     ("users", "limit_last_evaluated_date", "VARCHAR(16)"),
+    ("campaigns", "sheet_url", "TEXT"),
+    ("campaigns", "sheet_id", "VARCHAR(255)"),
+    ("campaigns", "sheet_gid", "VARCHAR(64)"),
+    ("campaigns", "sheet_sync_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("campaigns", "sheet_last_synced_at", "DATETIME"),
+    ("campaigns", "sheet_sync_error", "TEXT"),
+    ("mail_merge_drafts", "sheet_sync_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
 ]
 
 

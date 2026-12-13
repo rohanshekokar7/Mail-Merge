@@ -22,6 +22,7 @@ from ..schemas import (
 from ..campaigns.enroll import enroll_contacts, schedule_first_step_for_unscheduled
 from ..campaigns.scheduler import send_one_now, blast_pending_sends
 from ..gmail.replies import poll_replies_if_stale
+from ..gmail.sheets import sync_campaign_to_google_sheet
 from ..auth_utils import get_current_user_optional
 from ..cache import invalidate_analytics_cache
 
@@ -211,11 +212,28 @@ def update_campaign(campaign_id: int, payload: CampaignUpdate, db: Session = Dep
         c.status = payload.status
     if payload.thread_emails is not None:
         c.thread_emails = payload.thread_emails
+    if payload.sheet_sync_enabled is not None:
+        c.sheet_sync_enabled = payload.sheet_sync_enabled
     db.commit()
     if activating:
         schedule_first_step_for_unscheduled(db, c)
     db.refresh(c)
+    invalidate_analytics_cache()
     return c
+
+
+@router.post("/{campaign_id}/sync-sheet")
+def sync_campaign_sheet_now(campaign_id: int, db: Session = Depends(get_db)):
+    """Trigger immediate live writeback of Delivery Status, Seen At, and Replied into Google Sheets."""
+    c = db.get(Campaign, campaign_id)
+    if not c:
+        raise HTTPException(404, "campaign not found")
+    if not c.sheet_url and not c.sheet_id:
+        raise HTTPException(400, "No Google Sheet is linked to this campaign.")
+    res = sync_campaign_to_google_sheet(db, c, force=True)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "Google Sheet sync failed")
+    return res
 
 
 @router.delete("/{campaign_id}")

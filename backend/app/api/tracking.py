@@ -25,6 +25,7 @@ from ..tracking.pixel import PIXEL_GIF
 from ..tracking.click import unsign_url
 from ..tracking.unsubscribe import unsign_unsubscribe_token
 from ..crm.stages import auto_advance_on_event, _skip_pending_sends
+from ..gmail.sheets import enqueue_campaign_sheet_sync, enqueue_contact_sheets_sync
 
 
 router = APIRouter(tags=["tracking"])
@@ -60,6 +61,8 @@ def open_pixel(token: str, db: Session = Depends(get_db)):
             auto_advance_on_event(db, contact, EventType.opened, enrollment=enrollment)
         db.commit()
         invalidate_analytics_cache()
+        if enrollment.campaign.sheet_sync_enabled and enrollment.campaign.sheet_id:
+            enqueue_campaign_sheet_sync(enrollment.campaign_id)
 
     return Response(content=PIXEL_GIF, media_type="image/gif", headers=headers)
 
@@ -128,6 +131,8 @@ def click_redirect(token: str, u: Optional[str] = Query(None), db: Session = Dep
             ))
             db.commit()
             invalidate_analytics_cache()
+            if send.enrollment.campaign.sheet_sync_enabled and send.enrollment.campaign.sheet_id:
+                enqueue_campaign_sheet_sync(send.enrollment.campaign_id)
 
     return RedirectResponse(url=original_url, status_code=302)
 
@@ -301,6 +306,7 @@ async def rfc8058_one_click_unsubscribe(
             _skip_pending_sends(db, enr.id, "unsubscribed")
         db.commit()
         invalidate_analytics_cache()
+        enqueue_contact_sheets_sync(db, contact.id)
     elif contact is not None:
         db.commit()
 

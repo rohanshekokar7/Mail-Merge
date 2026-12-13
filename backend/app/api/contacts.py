@@ -115,6 +115,11 @@ def update_contact(contact_id: int, payload: ContactUpdate, db: Session = Depend
         set_stage(db, c, payload.stage, reason="manual")
     db.commit()
     db.refresh(c)
+    from ..cache import invalidate_analytics_cache
+    from ..gmail.sheets import enqueue_contact_sheets_sync
+
+    invalidate_analytics_cache()
+    enqueue_contact_sheets_sync(db, c.id)
     return c
 
 

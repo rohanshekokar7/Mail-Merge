@@ -21,6 +21,7 @@ from .render import render_email, render_subject
 from .enroll import enqueue_next_step
 from ..gmail.send import send_email
 from ..gmail.replies import poll_replies
+from ..gmail.sheets import enqueue_campaign_sheet_sync
 from ..backup import backup_job
 from .window import is_in_window, next_in_window
 from ..models import RecipientStage
@@ -246,6 +247,8 @@ def tick_send_queue() -> None:
                 )
                 record_hourly_send_timestamp(None, member_id=f"send:{s.id}")
                 invalidate_analytics_cache()
+                if campaign.sheet_sync_enabled and campaign.sheet_id:
+                    enqueue_campaign_sheet_sync(campaign.id)
             except Exception as e:
                 db.rollback()
                 s2 = db.get(ScheduledSend, s.id)
@@ -253,6 +256,9 @@ def tick_send_queue() -> None:
                     s2.status = SendStatus.failed
                     s2.error = str(e)[:1000]
                     db.commit()
+                    camp2 = s2.enrollment.campaign if s2.enrollment else None
+                    if camp2 and camp2.sheet_sync_enabled and camp2.sheet_id:
+                        enqueue_campaign_sheet_sync(camp2.id)
                 invalidate_analytics_cache()
             finally:
                 release_distributed_lock(f"send:{s.id}", lock_tok)
@@ -356,6 +362,8 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
             record_hourly_send_timestamp(campaign.user_id, member_id=f"send:{s.id}")
             record_hourly_send_timestamp(None, member_id=f"send:{s.id}")
             invalidate_analytics_cache()
+            if campaign.sheet_sync_enabled and campaign.sheet_id:
+                enqueue_campaign_sheet_sync(campaign.id)
             return s
         except Exception as e:
             db.rollback()
@@ -364,6 +372,9 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
                 s2.status = SendStatus.failed
                 s2.error = str(e)[:1000]
                 db.commit()
+                camp2 = s2.enrollment.campaign if s2.enrollment else None
+                if camp2 and camp2.sheet_sync_enabled and camp2.sheet_id:
+                    enqueue_campaign_sheet_sync(camp2.id)
             invalidate_analytics_cache()
             raise
     finally:

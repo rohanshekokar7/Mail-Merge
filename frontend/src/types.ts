@@ -84,6 +84,10 @@ export interface Campaign {
   name: string;
   status: CampaignStatus;
   thread_emails?: boolean;
+  sheet_url?: string | null;
+  sheet_sync_enabled?: boolean;
+  sheet_last_synced_at?: string | null;
+  sheet_sync_error?: string | null;
   created_at?: string;
   summary?: CampaignSummary;
 }
@@ -409,6 +413,8 @@ export interface MailMergeExecuteRequest {
   bcc?: string;
   attachments?: MailMergeAttachment[];
   draft_id?: number | null;
+  sheet_url?: string | null;
+  sheet_sync_enabled?: boolean;
 }
 
 export interface MailMergeDraftPayload {
@@ -418,6 +424,7 @@ export interface MailMergeDraftPayload {
   bcc?: string | null;
   source_name?: string | null;
   sheet_url?: string | null;
+  sheet_sync_enabled?: boolean;
   headers?: string[];
   recipients?: Array<{
     email: string;
@@ -443,6 +450,7 @@ export interface MailMergeDraftItem {
   bcc?: string | null;
   source_name?: string | null;
   sheet_url?: string | null;
+  sheet_sync_enabled?: boolean;
   headers: string[];
   available_tags: string[];
   recipients_count: number;

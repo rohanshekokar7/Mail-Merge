@@ -262,6 +262,7 @@ export default function MailMerge() {
   const [importSourceTab, setImportSourceTab] = useState<'csv' | 'gsheet'>('csv');
   const [googleSheetUrl, setGoogleSheetUrl] = useState('');
   const [activeSheetUrl, setActiveSheetUrl] = useState<string | null>(null);
+  const [sheetSyncEnabled, setSheetSyncEnabled] = useState<boolean>(false);
   const [isFetchingSheet, setIsFetchingSheet] = useState(false);
   const [sheetImportError, setSheetImportError] = useState<string | null>(null);
   const [detectedColumnsInfo, setDetectedColumnsInfo] = useState<{
@@ -404,6 +405,7 @@ export default function MailMerge() {
     setRecipients([]);
     setAvailableTags(['name', 'email']);
     setActiveSheetUrl(null);
+    setSheetSyncEnabled(false);
     setGoogleSheetUrl('');
     setDetectedColumnsInfo(null);
     setAttachments([]);
@@ -436,6 +438,7 @@ export default function MailMerge() {
       bcc: bccEmails.trim() || null,
       source_name: csvFileName || null,
       sheet_url: activeSheetUrl || null,
+      sheet_sync_enabled: Boolean(activeSheetUrl && sheetSyncEnabled),
       headers: csvHeaders,
       recipients: recipients.slice(0, 1000),
       available_tags: availableTags,
@@ -449,6 +452,7 @@ export default function MailMerge() {
     bccEmails,
     csvFileName,
     activeSheetUrl,
+    sheetSyncEnabled,
     csvHeaders,
     recipients,
     availableTags,
@@ -511,6 +515,7 @@ export default function MailMerge() {
     bccEmails,
     csvFileName,
     activeSheetUrl,
+    sheetSyncEnabled,
     recipients,
     attachments,
     flushDraftSave,
@@ -538,6 +543,7 @@ export default function MailMerge() {
     setShowBcc(Boolean(draft.bcc));
     setCsvFileName(draft.source_name || '');
     setActiveSheetUrl(draft.sheet_url || null);
+    setSheetSyncEnabled(Boolean(draft.sheet_sync_enabled));
     setGoogleSheetUrl(draft.sheet_url || '');
     setCsvHeaders(Array.isArray(draft.headers) ? draft.headers : []);
     setRecipients(Array.isArray(draft.recipients) ? draft.recipients : []);
@@ -866,6 +872,7 @@ export default function MailMerge() {
       setAvailableTags(res.available_tags);
       setCsvFileName(res.sheet_title);
       setActiveSheetUrl(targetUrl);
+      setSheetSyncEnabled(Boolean(user?.google_connected));
       setGoogleSheetUrl(targetUrl);
       setDetectedColumnsInfo({
         emailColumn: res.email_column,
@@ -1161,6 +1168,8 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
             }))
           : undefined,
         draft_id: originatingDraftId,
+        sheet_url: activeSheetUrl || undefined,
+        sheet_sync_enabled: Boolean(activeSheetUrl && sheetSyncEnabled),
       });
 
       draftIdRef.current = null;
@@ -1238,6 +1247,8 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
             }))
           : undefined,
         draft_id: originatingDraftId,
+        sheet_url: activeSheetUrl || undefined,
+        sheet_sync_enabled: Boolean(activeSheetUrl && sheetSyncEnabled),
       });
 
       draftIdRef.current = null;
@@ -2702,6 +2713,21 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             >
                               Change Source
                             </button>
+
+                            {activeSheetUrl && (
+                              <label
+                                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50/80 text-emerald-800 border border-emerald-200 cursor-pointer select-none"
+                                title="Automatically write back Delivery Status, Seen At, and Replied columns into your Google Sheet via Google OAuth"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={sheetSyncEnabled}
+                                  onChange={(e) => setSheetSyncEnabled(e.target.checked)}
+                                  className="h-3 w-3 rounded border-emerald-300 accent-emerald-600"
+                                />
+                                <span>Live 2-Way Sheet Sync</span>
+                              </label>
+                            )}
                           </div>
                         ) : (
                           <div className="flex items-center gap-2 flex-wrap">
