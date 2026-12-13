@@ -1,5 +1,13 @@
+import { useMemo, useEffect, useState } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
+import { listCampaigns } from '../api';
+
+interface SidebarProps {
+  collapsed?: boolean;
+  onNavigate?: () => void;
+}
 
 interface NavItem {
   to: string;
@@ -9,7 +17,11 @@ interface NavItem {
   icon: (props: { className?: string }) => JSX.Element;
 }
 
-const mailFolders: { folder: string; label: string; icon: (props: { className?: string }) => JSX.Element }[] = [
+const mailFolders: {
+  folder: string;
+  label: string;
+  icon: (props: { className?: string }) => JSX.Element;
+}[] = [
   {
     folder: 'inbox',
     label: 'Inbox',
@@ -57,7 +69,7 @@ const mailFolders: { folder: string; label: string; icon: (props: { className?: 
   },
   {
     folder: 'spam',
-    label: 'Spam',
+    label: 'Bounces & Spam',
     icon: ({ className }) => (
       <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.75">
         <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
@@ -83,7 +95,7 @@ const mainNav: NavItem[] = [
     end: true,
     icon: ({ className }) => (
       <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.75">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" />
+        <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
       </svg>
     ),
   },
@@ -92,7 +104,34 @@ const mainNav: NavItem[] = [
     label: 'Analytics',
     icon: ({ className }) => (
       <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.75">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z" />
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
+      </svg>
+    ),
+  },
+  {
+    to: '/campaigns',
+    label: 'Campaigns',
+    icon: ({ className }) => (
+      <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.75">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 12h16.5m-16.5 3.75h16.5M3.75 19.5h16.5M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z" />
+      </svg>
+    ),
+  },
+  {
+    to: '/contacts',
+    label: 'Contacts',
+    icon: ({ className }) => (
+      <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.75">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
+      </svg>
+    ),
+  },
+  {
+    to: '/templates',
+    label: 'Templates',
+    icon: ({ className }) => (
+      <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.75">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
       </svg>
     ),
   },
@@ -108,37 +147,102 @@ const mainNav: NavItem[] = [
   },
 ];
 
-export default function Sidebar() {
+export default function Sidebar({ collapsed = false, onNavigate }: SidebarProps) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const currentFolder = new URLSearchParams(location.search).get('folder');
 
+  const { data: campaigns } = useQuery({
+    queryKey: ['campaigns'],
+    queryFn: listCampaigns,
+    staleTime: 15000,
+  });
+
+  const [storageVersion, setStorageVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setStorageVersion((v) => v + 1);
+    window.addEventListener('mailmerge-storage-updated', bump);
+    return () => window.removeEventListener('mailmerge-storage-updated', bump);
+  }, []);
+
+  const folderCounts = useMemo(() => {
+    const list = campaigns || [];
+    let starred: string[] = [];
+    let trashed: string[] = [];
+    let hasLocalDraft = false;
+    try {
+      starred = JSON.parse(localStorage.getItem('mailmerge_starred_ids') || '[]');
+      trashed = JSON.parse(localStorage.getItem('mailmerge_trashed_ids') || '[]');
+      const draftRaw = localStorage.getItem('mailmerge_unsent_draft');
+      if (draftRaw) {
+        const parsed = JSON.parse(draftRaw);
+        hasLocalDraft = Boolean(parsed?.subject?.trim() || parsed?.recipientsCount > 0);
+      }
+    } catch {
+      // ignore
+    }
+    const activeList = list.filter((c) => !trashed.includes(String(c.id)));
+    return {
+      inbox: activeList.filter((c) => (c.summary?.replies ?? 0) > 0).length,
+      starred: activeList.filter((c) => starred.includes(String(c.id))).length,
+      sent: activeList.filter((c) => (c.summary?.sent ?? 0) > 0).length,
+      drafts: activeList.filter((c) => c.status === 'draft').length + (hasLocalDraft ? 1 : 0),
+      scheduled: activeList.filter((c) => (c.summary?.pending ?? 0) > 0).length,
+      spam: activeList.filter((c) => (c.summary?.bounces ?? 0) > 0).length,
+      trash: list.filter((c) => trashed.includes(String(c.id))).length,
+    } as Record<string, number>;
+  }, [campaigns, storageVersion]);
+
   return (
-    <aside className="w-64 shrink-0 h-full overflow-y-auto bg-white border-r border-slate-200/90 flex flex-col justify-between select-none">
+    <aside
+      className={`${
+        collapsed ? 'w-[72px]' : 'w-60'
+      } shrink-0 h-full overflow-y-auto bg-white border-r border-slate-200/90 flex flex-col justify-between select-none transition-all duration-200`}
+    >
       <div>
-        {/* Gmail Send Mails Button */}
-        <div className="p-4 pb-2 pt-5">
+        {/* Primary Send Mails CTA */}
+        <div className={collapsed ? 'p-2.5 pt-3.5' : 'p-3.5 pb-2 pt-3.5'}>
           <button
             type="button"
             onClick={() => {
               navigate('/');
-              window.dispatchEvent(new CustomEvent('open-mail-merge-compose'));
+              onNavigate?.();
+              setTimeout(() => {
+                window.dispatchEvent(new CustomEvent('open-mail-merge-compose'));
+              }, 20);
             }}
-            className="w-full bg-slate-900 text-white hover:bg-slate-800 hover:shadow-md py-3.5 px-5 rounded-2xl flex items-center gap-3.5 font-semibold text-sm shadow-xs transition-all cursor-pointer group"
+            title="Send Mails"
+            className={`w-full bg-slate-900 text-white hover:bg-slate-800 active:scale-[0.99] hover:shadow-md ${
+              collapsed
+                ? 'h-11 rounded-xl justify-center px-0'
+                : 'py-3 px-4 rounded-xl gap-3'
+            } flex items-center font-semibold text-sm shadow-sm transition-all cursor-pointer group`}
           >
-            <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.25}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" />
+            <svg
+              className="w-4 h-4 text-white shrink-0 transition-transform duration-200 group-hover:translate-x-0.5"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2.2}
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5"
+              />
             </svg>
-            <span className="text-[15px] tracking-tight">Send Mails</span>
+            {!collapsed && <span className="text-sm tracking-tight">Send Mails</span>}
           </button>
         </div>
 
-        {/* Navigation: Workspace -> Mails -> Administration */}
-        <nav className="p-3 space-y-1">
-          <div className="px-3 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            Workspace
-          </div>
+        {/* Navigation Sections */}
+        <nav className="p-2.5 space-y-0.5">
+          {!collapsed && (
+            <div className="px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Workspace
+            </div>
+          )}
           {mainNav.map((item) => {
             const isRootWithFolder = item.to === '/' && Boolean(currentFolder);
             return (
@@ -146,10 +250,15 @@ export default function Sidebar() {
                 key={item.to}
                 to={item.to}
                 end={item.end}
+                onClick={onNavigate}
+                title={collapsed ? item.label : undefined}
                 className={({ isActive }) =>
-                  `flex items-center justify-between px-3 py-2 rounded-md text-sm font-medium transition-all ${isActive && !isRootWithFolder
-                    ? 'bg-slate-100 text-slate-900 font-semibold shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  `flex items-center ${
+                    collapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-2.5 py-2'
+                  } rounded-lg text-[13px] font-medium transition-all ${
+                    isActive && !isRootWithFolder
+                      ? 'bg-slate-100 text-slate-900 font-semibold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                   }`
                 }
               >
@@ -157,14 +266,15 @@ export default function Sidebar() {
                   const active = isActive && !isRootWithFolder;
                   return (
                     <>
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <item.icon
-                          className={`w-4 h-4 transition-colors ${active ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600'
-                            }`}
+                          className={`w-4 h-4 shrink-0 transition-colors ${
+                            active ? 'text-[#0b57d0]' : 'text-slate-400'
+                          }`}
                         />
-                        <span>{item.label}</span>
+                        {!collapsed && <span className="truncate">{item.label}</span>}
                       </div>
-                      {item.badge && (
+                      {!collapsed && item.badge && (
                         <span className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider rounded bg-slate-900 text-white">
                           {item.badge}
                         </span>
@@ -176,41 +286,79 @@ export default function Sidebar() {
             );
           })}
 
-          <div className="px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            Mails
-          </div>
+          {!collapsed ? (
+            <div className="px-2.5 pt-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Mailboxes
+            </div>
+          ) : (
+            <div className="my-2 border-t border-slate-100" />
+          )}
+
           {mailFolders.map((item) => {
-            const isActive = location.pathname === '/' && currentFolder === item.folder;
+            const isActive =
+              (location.pathname === '/' || location.pathname === '/mail-merge') &&
+              currentFolder === item.folder;
+            const count = folderCounts[item.folder] ?? 0;
+
             return (
               <button
                 key={item.folder}
                 type="button"
-                onClick={() => navigate(`/?folder=${item.folder}`)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-all cursor-pointer ${isActive
-                  ? 'bg-slate-100 text-slate-900 font-semibold shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                  }`}
+                title={collapsed ? `${item.label}${count ? ` (${count})` : ''}` : undefined}
+                onClick={() => {
+                  navigate(`/?folder=${item.folder}`);
+                  onNavigate?.();
+                }}
+                className={`w-full flex items-center ${
+                  collapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-2.5 py-2'
+                } rounded-lg text-[13px] font-medium transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-blue-50/80 text-[#0b57d0] font-semibold'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
               >
-                <item.icon
-                  className={`w-4 h-4 transition-colors ${isActive ? 'text-slate-900' : 'text-slate-400'}`}
-                />
-                <span>{item.label}</span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <item.icon
+                    className={`w-4 h-4 shrink-0 transition-colors ${
+                      isActive ? 'text-[#0b57d0]' : 'text-slate-400'
+                    }`}
+                  />
+                  {!collapsed && <span className="truncate">{item.label}</span>}
+                </div>
+                {!collapsed && count > 0 && (
+                  <span
+                    className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.2 rounded-full ${
+                      isActive
+                        ? 'bg-[#0b57d0] text-white'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
               </button>
             );
           })}
 
           {/* Admin Portal Nav Item (Admin Only) */}
           {user?.role === 'admin' && (
-            <div className="pt-4">
-              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                Administration
-              </div>
+            <div className="pt-3">
+              {!collapsed && (
+                <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Administration
+                </div>
+              )}
               <NavLink
                 to="/admin"
+                onClick={onNavigate}
+                title={collapsed ? 'Admin Portal' : undefined}
                 className={({ isActive }) =>
-                  `flex items-center justify-between px-3 py-2 rounded-md text-sm font-medium transition-all ${isActive
-                    ? 'bg-slate-900 text-white font-semibold'
-                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-50 border border-slate-200/60'
+                  `flex items-center ${
+                    collapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-2.5 py-2'
+                  } rounded-lg text-[13px] font-medium transition-all ${
+                    isActive
+                      ? 'bg-slate-900 text-white font-semibold shadow-sm'
+                      : 'text-slate-700 hover:text-slate-900 hover:bg-slate-50 border border-slate-200/70'
                   }`
                 }
               >
@@ -218,7 +366,7 @@ export default function Sidebar() {
                   <>
                     <div className="flex items-center gap-2.5">
                       <svg
-                        className={`w-4 h-4 ${isActive ? 'text-white' : 'text-slate-500'}`}
+                        className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`}
                         fill="none"
                         viewBox="0 0 24 24"
                         stroke="currentColor"
@@ -230,11 +378,13 @@ export default function Sidebar() {
                           d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z"
                         />
                       </svg>
-                      <span>Admin Portal</span>
+                      {!collapsed && <span>Admin Portal</span>}
                     </div>
-                    <span className="px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wider rounded bg-amber-100 text-amber-900 border border-amber-300">
-                      ADMIN
-                    </span>
+                    {!collapsed && (
+                      <span className="px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wider rounded bg-amber-100 text-amber-900 border border-amber-300">
+                        Admin
+                      </span>
+                    )}
                   </>
                 )}
               </NavLink>

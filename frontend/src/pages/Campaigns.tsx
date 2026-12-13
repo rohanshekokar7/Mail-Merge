@@ -1,91 +1,49 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   createCampaign,
   duplicateCampaign,
-  getCampaignStats,
   listCampaigns,
 } from '../api';
 import Modal from '../components/Modal';
 import Spinner from '../components/Spinner';
 import EmptyState from '../components/EmptyState';
 import type { Campaign } from '../types';
-
-function CampaignRow({
-  campaign,
-  onOpen,
-  onDuplicate,
-}: {
-  campaign: Campaign;
-  onOpen: () => void;
-  onDuplicate: () => void;
-}) {
-  const { data, isLoading } = useQuery({
-    queryKey: ['campaign-stats', campaign.id],
-    queryFn: () => getCampaignStats(campaign.id),
-    enabled: !campaign.summary,
-  });
-
-  const sent = campaign.summary?.sent ?? data?.sent;
-  const openRate = campaign.summary?.open_rate ?? data?.rates?.open;
-  const clickRate = campaign.summary?.click_rate ?? data?.rates?.click;
-  const replyRate = campaign.summary?.reply_rate ?? data?.rates?.reply;
-  const regRate = campaign.summary?.registered_rate ?? data?.rates?.registered;
-
-  const fmt = (v: number | undefined) =>
-    v === undefined ? (isLoading ? '…' : '—') : `${(v * 100).toFixed(1)}%`;
-  const num = (v: number | undefined) =>
-    v === undefined ? (isLoading ? '…' : '—') : v;
-
-  return (
-    <tr
-      className="hover:bg-gray-50 cursor-pointer border-t border-gray-100"
-      onClick={onOpen}
-    >
-      <td className="px-4 py-3 text-sm font-medium text-gray-900">{campaign.name}</td>
-      <td className="px-4 py-3 text-sm">
-        <StatusBadge status={campaign.status} />
-      </td>
-      <td className="px-4 py-3 text-sm text-gray-700">{num(sent)}</td>
-      <td className="px-4 py-3 text-sm text-gray-700">{fmt(openRate)}</td>
-      <td className="px-4 py-3 text-sm text-gray-700">{fmt(clickRate)}</td>
-      <td className="px-4 py-3 text-sm text-gray-700">{fmt(replyRate)}</td>
-      <td className="px-4 py-3 text-sm text-gray-700">{fmt(regRate)}</td>
-      <td className="px-4 py-3 text-sm text-right whitespace-nowrap">
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onDuplicate();
-          }}
-          className="text-gray-600 hover:text-gray-900 text-sm font-medium mr-3"
-        >
-          Duplicate
-        </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpen();
-          }}
-          className="text-indigo-600 hover:text-indigo-800 text-sm font-medium"
-        >
-          View
-        </button>
-      </td>
-    </tr>
-  );
-}
+import { formatDate } from '../utils/date';
 
 function StatusBadge({ status }: { status: string }) {
   const map: Record<string, { bg: string; text: string; border: string; dot: string }> = {
-    draft: { bg: 'bg-slate-50', text: 'text-slate-700', border: 'border-slate-200', dot: 'bg-slate-400' },
-    active: { bg: 'bg-emerald-50/80', text: 'text-emerald-800', border: 'border-emerald-200/80', dot: 'bg-emerald-500' },
-    paused: { bg: 'bg-amber-50/80', text: 'text-amber-800', border: 'border-amber-200/80', dot: 'bg-amber-500' },
-    archived: { bg: 'bg-slate-50', text: 'text-slate-500', border: 'border-slate-200', dot: 'bg-slate-300' },
+    draft: {
+      bg: 'bg-slate-50',
+      text: 'text-slate-700',
+      border: 'border-slate-200',
+      dot: 'bg-slate-400',
+    },
+    active: {
+      bg: 'bg-emerald-50/80',
+      text: 'text-emerald-800',
+      border: 'border-emerald-200/80',
+      dot: 'bg-emerald-500',
+    },
+    paused: {
+      bg: 'bg-amber-50/80',
+      text: 'text-amber-800',
+      border: 'border-amber-200/80',
+      dot: 'bg-amber-500',
+    },
+    archived: {
+      bg: 'bg-slate-50',
+      text: 'text-slate-500',
+      border: 'border-slate-200',
+      dot: 'bg-slate-300',
+    },
   };
   const c = map[status] || map.draft;
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium border ${c.bg} ${c.text} ${c.border}`}>
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium border ${c.bg} ${c.text} ${c.border}`}
+    >
       <span className={`w-1.5 h-1.5 rounded-full ${c.dot}`} />
       <span className="capitalize">{status}</span>
     </span>
@@ -95,7 +53,13 @@ function StatusBadge({ status }: { status: string }) {
 export default function Campaigns() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery({ queryKey: ['campaigns'], queryFn: listCampaigns });
+  const { data, isLoading } = useQuery({
+    queryKey: ['campaigns'],
+    queryFn: listCampaigns,
+  });
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused' | 'draft'>('all');
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [threadEmails, setThreadEmails] = useState(false);
@@ -130,68 +94,221 @@ export default function Campaigns() {
     },
   });
 
+  const filtered = useMemo(() => {
+    const list = data || [];
+    const q = search.trim().toLowerCase();
+    return list.filter((c) => {
+      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      if (q && !c.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [data, search, statusFilter]);
+
+  const fmtPct = (v: number | undefined) =>
+    v === undefined ? '0.0%' : `${(v * 100).toFixed(1)}%`;
+
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="w-full space-y-4 pb-8 animate-enter">
+      {/* Header */}
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Campaigns</h1>
-          <p className="text-sm text-gray-500 mt-1">Manage email campaigns</p>
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+            Campaigns
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Manage multi-step sequences and single-shot mail merge batches
+          </p>
         </div>
         <button
           onClick={() => setOpen(true)}
-          className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-md hover:bg-slate-800 shadow-xs transition-colors"
+          className="px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
         >
           New Campaign
         </button>
       </div>
 
-      {isLoading ? (
-        <div className="flex items-center gap-2 text-sm text-gray-500">
-          <Spinner /> Loading...
+      {/* Filter Bar */}
+      <div className="bg-white border border-slate-200/90 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {(['all', 'active', 'paused', 'draft'] as const).map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => setStatusFilter(st)}
+              className={`px-3 py-1 rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
+                statusFilter === st
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+              }`}
+            >
+              {st}
+            </button>
+          ))}
         </div>
-      ) : !data || data.length === 0 ? (
+
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Filter campaigns by name..."
+          className="w-full sm:w-64 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-[#0b57d0]"
+        />
+      </div>
+
+      {isLoading ? (
+        <div className="flex items-center gap-2 text-sm text-slate-500 p-4">
+          <Spinner /> Loading campaigns...
+        </div>
+      ) : filtered.length === 0 ? (
         <EmptyState
-          title="No campaigns yet"
-          description="Create your first campaign to get started."
+          title="No campaigns match"
+          description="Create a new campaign or adjust your active filters."
           action={
             <button
               onClick={() => setOpen(true)}
-              className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-md hover:bg-slate-800 shadow-xs transition-colors"
+              className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 shadow-xs transition-colors cursor-pointer"
             >
               New Campaign
             </button>
           }
         />
       ) : (
-        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-          <table className="min-w-full">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide">Name</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide">Status</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide">Sent</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide">Open Rate</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide">Click Rate</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide">Reply Rate</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide">Registered Rate</th>
-                <th className="px-4 py-3"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.map((c) => (
-                <CampaignRow
-                  key={c.id}
-                  campaign={c}
-                  onOpen={() => navigate(`/campaigns/${c.id}`)}
-                  onDuplicate={() => {
-                    setDupSource(c);
-                    setDupName(`${c.name} (copy)`);
-                    setDupCopyRecipients(false);
-                  }}
-                />
-              ))}
-            </tbody>
-          </table>
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="min-w-full text-xs sm:text-sm">
+              <thead className="bg-slate-50/90 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    Name
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    Status
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    Recipients
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    Sent
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    Open Rate
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    Click Rate
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    Reply Rate
+                  </th>
+                  <th className="px-4 py-3 text-right text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filtered.map((c) => (
+                  <tr
+                    key={c.id}
+                    className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                    onClick={() => navigate(`/campaigns/${c.id}`)}
+                  >
+                    <td className="px-4 py-3 font-semibold text-slate-900">
+                      <div>{c.name}</div>
+                      {c.created_at && (
+                        <div className="text-[11px] font-normal text-slate-400">
+                          {formatDate(c.created_at)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusBadge status={c.status} />
+                    </td>
+                    <td className="px-4 py-3 text-slate-700 tabular-nums">
+                      {c.summary?.recipients ?? 0}
+                    </td>
+                    <td className="px-4 py-3 text-slate-700 tabular-nums">
+                      {c.summary?.sent ?? 0}
+                    </td>
+                    <td className="px-4 py-3 text-emerald-700 font-medium tabular-nums">
+                      {fmtPct(c.summary?.open_rate)}
+                    </td>
+                    <td className="px-4 py-3 text-slate-700 tabular-nums">
+                      {fmtPct(c.summary?.click_rate)}
+                    </td>
+                    <td className="px-4 py-3 text-amber-700 font-medium tabular-nums">
+                      {fmtPct(c.summary?.reply_rate)}
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDupSource(c);
+                          setDupName(`${c.name} (copy)`);
+                          setDupCopyRecipients(false);
+                        }}
+                        className="text-slate-600 hover:text-slate-900 text-xs font-medium mr-3 cursor-pointer"
+                      >
+                        Duplicate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate(`/campaigns/${c.id}`);
+                        }}
+                        className="text-[#0b57d0] hover:underline text-xs font-semibold cursor-pointer"
+                      >
+                        Report
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Stacked Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {filtered.map((c) => (
+              <div
+                key={c.id}
+                onClick={() => navigate(`/campaigns/${c.id}`)}
+                className="p-3.5 space-y-2.5 hover:bg-slate-50 cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">{c.name}</div>
+                    {c.created_at && (
+                      <div className="text-[11px] text-slate-400">{formatDate(c.created_at)}</div>
+                    )}
+                  </div>
+                  <StatusBadge status={c.status} />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
+                  <div>
+                    <div className="text-[10px] text-slate-400 uppercase">Sent</div>
+                    <div className="font-bold text-slate-900">
+                      {c.summary?.sent ?? 0}/{c.summary?.recipients ?? 0}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-400 uppercase">Open Rate</div>
+                    <div className="font-bold text-emerald-700">
+                      {fmtPct(c.summary?.open_rate)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-400 uppercase">Reply Rate</div>
+                    <div className="font-bold text-amber-700">
+                      {fmtPct(c.summary?.reply_rate)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -203,40 +320,45 @@ export default function Campaigns() {
           <>
             <button
               onClick={() => setOpen(false)}
-              className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               Cancel
             </button>
             <button
-              onClick={() => name.trim() && create.mutate({ name: name.trim(), thread_emails: threadEmails })}
+              onClick={() =>
+                name.trim() &&
+                create.mutate({ name: name.trim(), thread_emails: threadEmails })
+              }
               disabled={!name.trim() || create.isPending}
-              className="px-3 py-1.5 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700 disabled:opacity-60"
+              className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] rounded-lg hover:bg-[#0842a0] disabled:opacity-60 cursor-pointer"
             >
-              Create
+              Create Campaign
             </button>
           </>
         }
       >
-        <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
+        <label className="block text-xs font-semibold text-slate-700 mb-1">
+          Campaign Name
+        </label>
         <input
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
           autoFocus
-          className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          placeholder="Spring outreach"
+          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
+          placeholder="e.g. Spring Corporate Outreach"
         />
-        <label className="flex items-start gap-2 mt-4 text-sm text-gray-700">
+        <label className="flex items-start gap-2.5 mt-4 text-xs text-slate-700 cursor-pointer">
           <input
             type="checkbox"
             checked={threadEmails}
             onChange={(e) => setThreadEmails(e.target.checked)}
-            className="mt-0.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+            className="mt-0.5 rounded border-slate-300"
           />
           <span>
-            Thread emails
-            <span className="block text-xs text-gray-500">
-              Send follow-up steps as replies to the first email so the whole sequence stays in one conversation thread.
+            <strong className="font-semibold text-slate-900">Thread follow-up emails</strong>
+            <span className="block text-slate-500 mt-0.5">
+              Send follow-up sequence steps as replies in the same conversation thread.
             </span>
           </span>
         </label>
@@ -245,12 +367,12 @@ export default function Campaigns() {
       <Modal
         open={!!dupSource}
         onClose={() => setDupSource(null)}
-        title={dupSource ? `Duplicate "${dupSource.name}"` : 'Duplicate campaign'}
+        title={dupSource ? `Duplicate "${dupSource.name}"` : 'Duplicate Campaign'}
         footer={
           <>
             <button
               onClick={() => setDupSource(null)}
-              className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               Cancel
             </button>
@@ -264,25 +386,27 @@ export default function Campaigns() {
                 });
               }}
               disabled={!dupSource || !dupName.trim() || duplicate.isPending}
-              className="px-3 py-1.5 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700 disabled:opacity-60"
+              className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] rounded-lg hover:bg-[#0842a0] disabled:opacity-60 cursor-pointer"
             >
               {duplicate.isPending ? 'Duplicating...' : 'Duplicate'}
             </button>
           </>
         }
       >
-        <label className="block text-sm font-medium text-gray-700 mb-1">New campaign name</label>
+        <label className="block text-xs font-semibold text-slate-700 mb-1">
+          New campaign name
+        </label>
         <input
           type="text"
           value={dupName}
           onChange={(e) => setDupName(e.target.value)}
           autoFocus
-          className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
         />
-        <p className="text-xs text-gray-500 mt-2">
-          Steps (emails and day offsets) are always copied. The new campaign starts as a draft.
+        <p className="text-xs text-slate-500 mt-2">
+          Sequence steps are copied automatically and the duplicate starts in draft mode.
         </p>
-        <label className="flex items-start gap-2 mt-4 text-sm text-gray-700">
+        <label className="flex items-start gap-2.5 mt-4 text-xs text-slate-700 cursor-pointer">
           <input
             type="checkbox"
             checked={dupCopyRecipients}
@@ -290,9 +414,9 @@ export default function Campaigns() {
             className="mt-0.5 rounded"
           />
           <span>
-            Also copy recipients
-            <span className="block text-xs text-gray-500">
-              Enroll every contact currently in the source campaign into the new one. Unsubscribed contacts are skipped.
+            <strong className="font-semibold text-slate-900">Also copy recipients</strong>
+            <span className="block text-slate-500 mt-0.5">
+              Enroll every active contact from the source campaign into the new campaign.
             </span>
           </span>
         </label>

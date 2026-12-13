@@ -7,6 +7,7 @@ import {
   enrollCampaign,
   listCampaigns,
   listContacts,
+  listSources,
   patchContact,
 } from '../api';
 import Modal from '../components/Modal';
@@ -21,6 +22,7 @@ export default function Contacts() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [stage, setStage] = useState<Stage | ''>('');
+  const [source, setSource] = useState<string>('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -28,8 +30,13 @@ export default function Contacts() {
   const [enrollOpen, setEnrollOpen] = useState(false);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['contacts', { stage, search, page }],
-    queryFn: () => listContacts({ stage, search, page }),
+    queryKey: ['contacts', { stage, source, search, page }],
+    queryFn: () => listContacts({ stage, source, search, page }),
+  });
+
+  const { data: sources } = useQuery({
+    queryKey: ['contact-sources'],
+    queryFn: listSources,
   });
 
   const { data: campaigns } = useQuery({
@@ -84,30 +91,33 @@ export default function Contacts() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="w-full space-y-4 pb-8 animate-enter">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Contacts</h1>
-          <p className="text-sm text-gray-500 mt-1">Manage your contact list</p>
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+            CRM Contacts
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Directory of recipients imported from CSVs, Google Sheets, and manual outreach
+          </p>
         </div>
-        <div className="flex gap-2">
-          <button
-            onClick={() => setAddOpen(true)}
-            className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-md hover:bg-slate-800 shadow-xs transition-colors"
-          >
-            Add Contact
-          </button>
-        </div>
+        <button
+          onClick={() => setAddOpen(true)}
+          className="px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
+        >
+          Add Contact
+        </button>
       </div>
 
-      <div className="bg-white border border-gray-200 rounded-lg p-4 flex flex-wrap items-center gap-3">
+      {/* Filters */}
+      <div className="bg-white border border-slate-200/90 rounded-xl p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shadow-2xs">
         <select
           value={stage}
           onChange={(e) => {
             setStage(e.target.value as Stage | '');
             setPage(1);
           }}
-          className="px-3 py-2 border border-gray-300 rounded-md text-sm"
+          className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-slate-50/80 text-slate-800 capitalize focus:bg-white focus:outline-none focus:border-[#0b57d0]"
         >
           <option value="">All stages</option>
           {STAGES.map((s) => (
@@ -116,6 +126,25 @@ export default function Contacts() {
             </option>
           ))}
         </select>
+
+        {sources && sources.length > 0 && (
+          <select
+            value={source}
+            onChange={(e) => {
+              setSource(e.target.value);
+              setPage(1);
+            }}
+            className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-slate-50/80 text-slate-800 focus:bg-white focus:outline-none focus:border-[#0b57d0]"
+          >
+            <option value="">All sources</option>
+            {sources.map((src) => (
+              <option key={src} value={src}>
+                {src}
+              </option>
+            ))}
+          </select>
+        )}
+
         <input
           type="search"
           value={search}
@@ -123,24 +152,26 @@ export default function Contacts() {
             setSearch(e.target.value);
             setPage(1);
           }}
-          placeholder="Search email or name"
-          className="flex-1 min-w-[200px] px-3 py-2 border border-gray-300 rounded-md text-sm"
+          placeholder="Search by email address or contact name..."
+          className="flex-1 px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-slate-50/80 focus:bg-white focus:outline-none focus:border-[#0b57d0]"
         />
       </div>
 
       {selected.size > 0 ? (
-        <div className="bg-indigo-50 border border-indigo-200 rounded-lg px-4 py-3 flex items-center justify-between">
-          <div className="text-sm text-indigo-800">{selected.size} selected</div>
+        <div className="bg-blue-50/80 border border-blue-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+          <div className="text-xs font-semibold text-[#0b57d0]">
+            {selected.size} contact{selected.size === 1 ? '' : 's'} selected
+          </div>
           <div className="flex gap-2">
             <button
               onClick={() => setEnrollOpen(true)}
-              className="px-3 py-1.5 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700"
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] rounded-lg hover:bg-[#0842a0] cursor-pointer"
             >
-              Enroll in campaign…
+              Enroll in campaign
             </button>
             <button
               onClick={() => setSelected(new Set())}
-              className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               Clear
             </button>
@@ -149,121 +180,157 @@ export default function Contacts() {
       ) : null}
 
       {isLoading ? (
-        <div className="flex items-center gap-2 text-sm text-gray-500">
-          <Spinner /> Loading...
+        <div className="flex items-center gap-2 text-sm text-slate-500 p-4">
+          <Spinner /> Loading contacts...
         </div>
       ) : !data || data.items.length === 0 ? (
-        <EmptyState title="No contacts found" description="Try adjusting filters or adding a contact." />
+        <EmptyState
+          title="No contacts found"
+          description="Try adjusting your stage/search filters or add a new contact."
+        />
       ) : (
-        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-          <table className="min-w-full">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-4 py-3 text-left">
-                  <input type="checkbox" checked={allChecked} onChange={toggleAll} />
-                </th>
-                <th className="px-4 py-3 text-left text-xs uppercase tracking-wide text-gray-500">Email</th>
-                <th className="px-4 py-3 text-left text-xs uppercase tracking-wide text-gray-500">Name</th>
-                <th className="px-4 py-3 text-left text-xs uppercase tracking-wide text-gray-500">Stage</th>
-                <th className="px-4 py-3 text-left text-xs uppercase tracking-wide text-gray-500">Source</th>
-                <th className="px-4 py-3 text-left text-xs uppercase tracking-wide text-gray-500">Created</th>
-                <th className="px-4 py-3"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map((c) => (
-                <tr
-                  key={c.id}
-                  className="border-t border-gray-100 hover:bg-gray-50 cursor-pointer"
-                  onClick={() => navigate(`/contacts/${c.id}`)}
-                >
-                  <td
-                    className="px-4 py-3"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggle(c.id);
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selected.has(c.id)}
-                      onChange={() => toggle(c.id)}
-                      onClick={(e) => e.stopPropagation()}
-                    />
-                  </td>
-                  <td className="px-4 py-3 text-sm font-medium text-gray-900">
-                    {c.email}
-                    {c.unsubscribed ? (
-                      <span className="ml-2 text-[10px] uppercase tracking-wide text-rose-700">
-                        Unsubscribed
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="px-4 py-3 text-sm text-gray-700">{c.name || '—'}</td>
-                  <td className="px-4 py-3 text-sm">
-                    <StageBadge stage={c.stage} />
-                  </td>
-                  <td className="px-4 py-3 text-sm text-gray-700">{c.source || '—'}</td>
-                  <td className="px-4 py-3 text-sm text-gray-500">
-                    {formatDate(c.created_at)}
-                  </td>
-                  <td
-                    className="px-4 py-3 text-right whitespace-nowrap"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {!c.unsubscribed ? (
-                      <button
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              `Mark ${c.email} as unsubscribed? This stops all active campaigns for this contact.`,
-                            )
-                          ) {
-                            unsubscribe.mutate(c.id);
-                          }
-                        }}
-                        disabled={unsubscribe.isPending}
-                        className="text-rose-600 hover:text-rose-800 text-sm font-medium disabled:opacity-50 mr-3"
-                      >
-                        Unsubscribe
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              `Re-subscribe ${c.email}? They'll be eligible for campaign sends again. Existing stopped enrollments won't auto-resume — re-enroll them separately if needed.`,
-                            )
-                          ) {
-                            resubscribe.mutate(c.id);
-                          }
-                        }}
-                        disabled={resubscribe.isPending}
-                        className="text-emerald-700 hover:text-emerald-800 text-sm font-medium disabled:opacity-50 mr-3"
-                      >
-                        Re-subscribe
-                      </button>
-                    )}
-                    <button
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            `Delete ${c.email}? This removes the contact and all their events/enrollments.`,
-                          )
-                        ) {
-                          del.mutate(c.id);
-                        }
-                      }}
-                      disabled={del.isPending}
-                      className="text-rose-600 hover:text-rose-800 text-sm font-medium disabled:opacity-50"
-                    >
-                      Delete
-                    </button>
-                  </td>
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="min-w-full text-xs sm:text-sm">
+              <thead className="bg-slate-50/90 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3 text-left w-10">
+                    <input type="checkbox" checked={allChecked} onChange={toggleAll} />
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Email
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Name
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Stage
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Source
+                  </th>
+                  <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Added
+                  </th>
+                  <th className="px-4 py-3 text-right text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Actions
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.items.map((c) => (
+                  <tr
+                    key={c.id}
+                    className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                    onClick={() => navigate(`/contacts/${c.id}`)}
+                  >
+                    <td
+                      className="px-4 py-2.5"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggle(c.id);
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected.has(c.id)}
+                        onChange={() => toggle(c.id)}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </td>
+                    <td className="px-4 py-2.5 font-semibold text-slate-900">
+                      <span>{c.email}</span>
+                      {c.unsubscribed ? (
+                        <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px] uppercase font-semibold">
+                          Opted Out
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-700">{c.name || '-'}</td>
+                    <td className="px-4 py-2.5">
+                      <StageBadge stage={c.stage} />
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-600">{c.source || '-'}</td>
+                    <td className="px-4 py-2.5 text-slate-500">{formatDate(c.created_at)}</td>
+                    <td
+                      className="px-4 py-2.5 text-right whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {!c.unsubscribed ? (
+                        <button
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Mark ${c.email} as unsubscribed? Active campaigns for this contact will stop.`,
+                              )
+                            ) {
+                              unsubscribe.mutate(c.id);
+                            }
+                          }}
+                          disabled={unsubscribe.isPending}
+                          className="text-slate-600 hover:text-rose-700 text-xs font-medium disabled:opacity-50 mr-3 cursor-pointer"
+                        >
+                          Unsubscribe
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            if (window.confirm(`Re-subscribe ${c.email}?`)) {
+                              resubscribe.mutate(c.id);
+                            }
+                          }}
+                          disabled={resubscribe.isPending}
+                          className="text-emerald-700 hover:text-emerald-800 text-xs font-medium disabled:opacity-50 mr-3 cursor-pointer"
+                        >
+                          Re-subscribe
+                        </button>
+                      )}
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Delete ${c.email}?`)) {
+                            del.mutate(c.id);
+                          }
+                        }}
+                        disabled={del.isPending}
+                        className="text-rose-600 hover:text-rose-800 text-xs font-medium disabled:opacity-50 cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Stacked Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {data.items.map((c) => (
+              <div
+                key={c.id}
+                onClick={() => navigate(`/contacts/${c.id}`)}
+                className="p-3.5 space-y-2 hover:bg-slate-50 cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 truncate">
+                      {c.name || c.email}
+                    </div>
+                    {c.name && (
+                      <div className="text-[11px] text-slate-500 truncate">{c.email}</div>
+                    )}
+                  </div>
+                  <StageBadge stage={c.stage} />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>{c.source || 'Direct'}</span>
+                  <span>{formatDate(c.created_at)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+
           <PaginationBar
             page={page}
             setPage={setPage}
@@ -308,61 +375,31 @@ function PaginationBar({
   limit: number;
 }) {
   const totalPages = Math.max(1, Math.ceil(total / limit));
-  const [jumpVal, setJumpVal] = useState<string>('');
-
-  const commitJump = () => {
-    const n = parseInt(jumpVal, 10);
-    if (!Number.isFinite(n)) return;
-    const clamped = Math.max(1, Math.min(totalPages, n));
-    setPage(clamped);
-    setJumpVal('');
-  };
 
   return (
-    <div className="flex items-center justify-between px-4 py-3 border-t border-gray-100 text-sm text-gray-600">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 border-t border-slate-100 text-xs text-slate-600 bg-slate-50/50">
       <div>
-        Showing {shown} of {total}
+        Showing <strong className="text-slate-900">{shown}</strong> of{' '}
+        <strong className="text-slate-900">{total}</strong>
       </div>
       <div className="flex items-center gap-2">
         <button
           onClick={() => setPage(Math.max(1, page - 1))}
           disabled={page <= 1}
-          className="px-3 py-1 border border-gray-300 rounded-md disabled:opacity-50"
+          className="px-3 py-1 bg-white border border-slate-200 rounded-lg disabled:opacity-40 cursor-pointer"
         >
-          Prev
+          Previous
         </button>
-        <span className="px-2 py-1">
+        <span className="px-2 py-1 tabular-nums">
           Page {page} of {totalPages}
         </span>
         <button
           onClick={() => setPage(Math.min(totalPages, page + 1))}
           disabled={page >= totalPages}
-          className="px-3 py-1 border border-gray-300 rounded-md disabled:opacity-50"
+          className="px-3 py-1 bg-white border border-slate-200 rounded-lg disabled:opacity-40 cursor-pointer"
         >
           Next
         </button>
-        <div className="flex items-center gap-1 ml-2 border-l border-gray-200 pl-3">
-          <span className="text-xs text-gray-500">Go to</span>
-          <input
-            type="number"
-            min={1}
-            max={totalPages}
-            value={jumpVal}
-            placeholder={String(page)}
-            onChange={(e) => setJumpVal(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitJump();
-            }}
-            className="w-16 px-2 py-1 border border-gray-300 rounded-md text-sm"
-          />
-          <button
-            onClick={commitJump}
-            disabled={!jumpVal}
-            className="px-2 py-1 border border-gray-300 rounded-md text-xs disabled:opacity-50"
-          >
-            Go
-          </button>
-        </div>
       </div>
     </div>
   );
@@ -396,10 +433,6 @@ function AddContactModal({
         const r = (err as { response?: { data?: { detail?: unknown } } }).response;
         const detail = r?.data?.detail;
         if (typeof detail === 'string') msg = detail;
-        else if (Array.isArray(detail) && detail.length > 0) {
-          const first = detail[0] as { msg?: string; loc?: unknown[] };
-          msg = `${first.loc?.join('.') || 'field'}: ${first.msg || 'invalid'}`;
-        }
       } else if (err instanceof Error) {
         msg = err.message;
       }
@@ -415,41 +448,43 @@ function AddContactModal({
         <>
           <button
             onClick={onClose}
-            className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+            className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
           >
             Cancel
           </button>
           <button
             onClick={() => email.trim() && mut.mutate()}
             disabled={!email.trim() || mut.isPending}
-            className="px-3 py-1.5 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700 disabled:opacity-60"
+            className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] rounded-lg hover:bg-[#0842a0] disabled:opacity-60 cursor-pointer"
           >
-            Save
+            Save Contact
           </button>
         </>
       }
     >
       <div className="space-y-3">
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Email</label>
           <input
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+            placeholder="contact@company.com"
+            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
           />
         </div>
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Name</label>
           <input
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+            placeholder="Full Name"
+            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
           />
         </div>
         {error ? (
-          <div className="bg-rose-50 border border-rose-200 text-rose-700 p-3 rounded text-sm">
+          <div className="bg-rose-50 border border-rose-200 text-rose-700 p-3 rounded-lg text-xs">
             {error}
           </div>
         ) : null}
@@ -480,30 +515,30 @@ function EnrollModal({
     <Modal
       open={open}
       onClose={onClose}
-      title="Enroll in campaign"
+      title="Enroll in Campaign"
       footer={
         <>
           <button
             onClick={onClose}
-            className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+            className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
           >
             Cancel
           </button>
           <button
             onClick={() => campaignId && mut.mutate()}
             disabled={!campaignId || mut.isPending}
-            className="px-3 py-1.5 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700 disabled:opacity-60"
+            className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] rounded-lg hover:bg-[#0842a0] disabled:opacity-60 cursor-pointer"
           >
             Enroll {contactIds.length}
           </button>
         </>
       }
     >
-      <label className="block text-sm font-medium text-gray-700 mb-1">Campaign</label>
+      <label className="block text-xs font-semibold text-slate-700 mb-1">Campaign</label>
       <select
         value={campaignId}
         onChange={(e) => setCampaignId(e.target.value ? Number(e.target.value) : '')}
-        className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
       >
         <option value="">Select campaign</option>
         {campaigns.map((c) => (

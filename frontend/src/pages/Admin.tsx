@@ -114,21 +114,21 @@ export default function Admin() {
   });
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto pb-16">
+    <div className="w-full space-y-4 pb-12 animate-enter">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
             <span className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider rounded bg-slate-900 text-white">
               Admin Portal
             </span>
-            <span className="text-xs text-slate-500 font-medium">Enterprise Management</span>
+            <span className="text-xs text-slate-500 font-medium">Workspace Governance</span>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 mt-1">
             System Administration
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Manage authorized users, review registered sender identities, and inspect organization-wide mail merges.
+          <p className="text-xs text-slate-500 mt-0.5">
+            Manage authorized users, review registered sender identities, and inspect organization-wide mail merges
           </p>
         </div>
 
@@ -137,7 +137,7 @@ export default function Admin() {
             setShowCreateModal(true);
             setModalError(null);
           }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md shadow-xs transition-colors"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
         >
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
@@ -169,7 +169,7 @@ export default function Admin() {
             {statsLoading ? '...' : stats?.merges.total_campaigns ?? 0}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {stats?.deliveries.opened ?? 0} seen &bull; {stats?.deliveries.replied ?? 0} replied
+            {stats?.deliveries.opened ?? 0} seen / {stats?.deliveries.replied ?? 0} replied
           </div>
         </div>
 
@@ -181,7 +181,7 @@ export default function Admin() {
             {statsLoading ? '...' : stats?.deliveries.sent ?? 0}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {stats?.deliveries.pending ?? 0} pending &bull; {stats?.deliveries.failed ?? 0} failed
+            {stats?.deliveries.pending ?? 0} pending / {stats?.deliveries.failed ?? 0} failed
           </div>
         </div>
 
@@ -470,9 +470,9 @@ export default function Admin() {
                         <td className="py-3 px-4 text-right">
                           <Link
                             to={`/campaigns/${m.campaign_id}`}
-                            className="text-[11px] font-semibold text-slate-900 hover:underline"
+                            className="text-[11px] font-semibold text-[#0b57d0] hover:underline"
                           >
-                            View Report →
+                            Report
                           </Link>
                         </td>
                       </tr>

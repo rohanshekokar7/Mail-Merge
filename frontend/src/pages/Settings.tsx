@@ -290,27 +290,30 @@ export default function Settings() {
   const credBusy = saveCreds.isPending || testConn.isPending || sendTest.isPending;
 
   return (
-    <div className="space-y-6 max-w-3xl mx-auto">
-      <div>
-        <h1 className="text-2xl font-semibold text-gray-900">Settings</h1>
-        <p className="text-sm text-gray-500 mt-1">Manage your signature and connected Gmail account</p>
+    <div className="w-full space-y-4 pb-8 animate-enter">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm">
+        <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">Settings</h1>
+        <p className="text-xs text-slate-500 mt-0.5">
+          Manage your email signatures, sender display identity, and connected Gmail account
+        </p>
       </div>
 
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
       {/* Gmail-Style Signature Settings */}
-      <div className="bg-white border border-gray-200 rounded-lg p-5 space-y-4">
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-gray-900">Signature</h2>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Appended at the end of all outgoing messages (same as Gmail).
+            <h2 className="text-sm font-semibold text-slate-900">Signatures</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Appended automatically at the end of outgoing mail merges.
             </p>
           </div>
           <button
             type="button"
             onClick={handleCreateNewSig}
-            className="px-3 py-1.5 text-xs font-semibold text-[#0b57d0] bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200 transition-colors cursor-pointer"
+            className="px-3 py-1.5 text-xs font-semibold text-[#0b57d0] bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition-colors cursor-pointer"
           >
-            + Create new
+            New Signature
           </button>
         </div>
 
@@ -443,7 +446,7 @@ export default function Settings() {
       </div>
 
       {/* Email Account & Connection */}
-      <div className="bg-white border border-gray-200 rounded-lg p-5 space-y-5">
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 space-y-5">
         <div>
           <h2 className="text-sm font-semibold text-gray-900">Email account</h2>
           <p className="text-xs text-gray-500 mt-0.5">
@@ -586,26 +589,26 @@ export default function Settings() {
               <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-2">
                 Send a test email
               </h3>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                 <input
                   type="email"
                   value={sendTestTo}
                   onChange={(e) => setSendTestTo(e.target.value)}
                   placeholder="recipient@example.com"
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm"
+                  className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
                 />
                 <button
                   type="button"
                   onClick={() => sendTest.mutate(sendTestTo)}
                   disabled={credBusy || !sendTestTo}
-                  className="px-4 py-2 bg-[#0b57d0] text-white text-sm font-medium rounded-md hover:bg-[#0842a0] disabled:opacity-60 cursor-pointer"
+                  className="px-4 py-2 bg-[#0b57d0] text-white text-xs sm:text-sm font-semibold rounded-lg hover:bg-[#0842a0] disabled:opacity-60 cursor-pointer shrink-0"
                 >
                   {sendTest.isPending ? 'Sending...' : 'Send test email'}
                 </button>
               </div>
               {sendTestMsg ? (
                 <div
-                  className={`p-3 rounded text-sm border mt-3 ${
+                  className={`p-3 rounded-lg text-xs sm:text-sm border mt-3 ${
                     sendTestMsg.kind === 'ok'
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                       : 'bg-rose-50 border-rose-200 text-rose-700'
@@ -617,6 +620,7 @@ export default function Settings() {
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

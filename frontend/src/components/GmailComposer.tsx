@@ -9,7 +9,6 @@ export interface GmailComposerProps {
   insertRef?: React.MutableRefObject<((tag: string) => void) | null>;
 }
 
-// Convert clean email HTML to visual editor DOM with Streak token badges
 function toEditorHtml(rawHtml: string): string {
   if (!rawHtml) return '';
   return rawHtml.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, token) => {
@@ -17,12 +16,11 @@ function toEditorHtml(rawHtml: string): string {
   });
 }
 
-// Convert editor DOM back to clean email HTML for storage/sending
 function toCleanHtml(editorHtml: string): string {
   if (!editorHtml) return '';
   return editorHtml.replace(
     /<span[^>]*data-token=["']true["'][^>]*>\s*(\{\{\s*[a-zA-Z0-9_]+\s*\}\})\s*<\/span>/gi,
-    '$1'
+    '$1',
   );
 }
 
@@ -38,7 +36,6 @@ export default function GmailComposer({
   const editorRef = useRef<HTMLDivElement>(null);
   const savedSelectionRef = useRef<Range | null>(null);
 
-  // Save selection inside the visual editor
   const saveSelection = useCallback(() => {
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0 && editorRef.current) {
@@ -49,7 +46,6 @@ export default function GmailComposer({
     }
   }, []);
 
-  // Restore saved selection
   const restoreSelection = useCallback(() => {
     const sel = window.getSelection();
     if (sel && savedSelectionRef.current && editorRef.current) {
@@ -60,7 +56,6 @@ export default function GmailComposer({
     }
   }, []);
 
-  // Sync incoming value with editor DOM when different
   useEffect(() => {
     if (isCodeView || !editorRef.current) return;
     const currentClean = toCleanHtml(editorRef.current.innerHTML);
@@ -76,7 +71,6 @@ export default function GmailComposer({
     saveSelection();
   };
 
-  // Insert a variable token at current caret position
   const insertToken = useCallback(
     (tag: string) => {
       const placeholderText = `{{ ${tag} }}`;
@@ -91,7 +85,11 @@ export default function GmailComposer({
 
       const sel = window.getSelection();
       let range: Range | null = null;
-      if (sel && sel.rangeCount > 0 && editorRef.current.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      if (
+        sel &&
+        sel.rangeCount > 0 &&
+        editorRef.current.contains(sel.getRangeAt(0).commonAncestorContainer)
+      ) {
         range = sel.getRangeAt(0);
       }
 
@@ -119,10 +117,9 @@ export default function GmailComposer({
 
       handleInput();
     },
-    [isCodeView, format, value, restoreSelection, onChange]
+    [isCodeView, format, value, restoreSelection, onChange],
   );
 
-  // Expose variable inserter to parent via ref
   useEffect(() => {
     if (insertRef) {
       insertRef.current = insertToken;
@@ -148,15 +145,15 @@ export default function GmailComposer({
   };
 
   return (
-    <div className="flex flex-col flex-1 h-full min-h-0 gap-2 p-3">
-      {/* Clean Top Header & Simple Toolbar */}
-      <div className="flex items-center justify-between pb-1">
-        <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+    <div className="flex flex-col flex-1 h-full min-h-0 gap-1.5 p-2 sm:p-3">
+      {/* Clean Formatting Toolbar */}
+      <div className="flex items-center justify-between gap-2 pb-1 overflow-x-auto">
+        <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider shrink-0">
           Message Body
         </label>
 
         {format === 'html' && (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {!isCodeView && (
               <>
                 <button
@@ -165,7 +162,7 @@ export default function GmailComposer({
                     e.preventDefault();
                     exec('bold');
                   }}
-                  className="px-2 py-0.5 font-bold text-xs border border-slate-200 rounded hover:bg-slate-100 text-slate-700 transition-colors"
+                  className="w-7 h-7 flex items-center justify-center font-bold text-xs border border-slate-200 rounded-md hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
                   title="Bold (Ctrl+B)"
                 >
                   B
@@ -176,7 +173,7 @@ export default function GmailComposer({
                     e.preventDefault();
                     exec('italic');
                   }}
-                  className="px-2 py-0.5 italic text-xs border border-slate-200 rounded hover:bg-slate-100 text-slate-700 transition-colors"
+                  className="w-7 h-7 flex items-center justify-center italic font-serif text-xs border border-slate-200 rounded-md hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
                   title="Italic (Ctrl+I)"
                 >
                   I
@@ -187,7 +184,7 @@ export default function GmailComposer({
                     e.preventDefault();
                     exec('underline');
                   }}
-                  className="px-2 py-0.5 underline text-xs border border-slate-200 rounded hover:bg-slate-100 text-slate-700 transition-colors"
+                  className="w-7 h-7 flex items-center justify-center underline text-xs border border-slate-200 rounded-md hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
                   title="Underline (Ctrl+U)"
                 >
                   U
@@ -198,10 +195,13 @@ export default function GmailComposer({
                     e.preventDefault();
                     exec('insertUnorderedList');
                   }}
-                  className="px-2 py-0.5 text-xs border border-slate-200 rounded hover:bg-slate-100 text-slate-700 transition-colors"
+                  className="px-2 h-7 flex items-center gap-1 text-xs border border-slate-200 rounded-md hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
                   title="Bulleted list"
                 >
-                  &bull; List
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 6.75h12M8.25 12h12m-12 5.25h12M3.75 6.75h.007v.008H3.75V6.75zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zM3.75 12h.007v.008H3.75V12zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm-.375 5.25h.007v.008H3.75v-.008zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
+                  </svg>
+                  <span className="hidden sm:inline">List</span>
                 </button>
                 <button
                   type="button"
@@ -209,40 +209,43 @@ export default function GmailComposer({
                     e.preventDefault();
                     handleLink();
                   }}
-                  className="px-2 py-0.5 text-xs border border-slate-200 rounded hover:bg-slate-100 text-slate-700 transition-colors"
+                  className="px-2 h-7 flex items-center gap-1 text-xs border border-slate-200 rounded-md hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
                   title="Insert Link"
                 >
-                  Link
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244" />
+                  </svg>
+                  <span className="hidden sm:inline">Link</span>
                 </button>
-                <div className="h-3.5 w-px bg-slate-200 mx-0.5" />
+                <div className="h-4 w-px bg-slate-200 mx-0.5" />
               </>
             )}
 
             <button
               type="button"
               onClick={() => setIsCodeView((prev) => !prev)}
-              className={`px-2 py-0.5 text-[11px] font-mono border rounded transition-colors ${
+              className={`px-2.5 h-7 text-[11px] font-mono border rounded-md transition-colors cursor-pointer ${
                 isCodeView
                   ? 'bg-slate-900 text-white border-slate-900'
                   : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
               }`}
-              title={isCodeView ? 'Switch to Normal Visual View' : 'Switch to Raw HTML Code'}
+              title={isCodeView ? 'Switch to Visual Editor' : 'Switch to Raw HTML Code'}
             >
-              {isCodeView ? 'Visual View' : '<p> HTML'}
+              {isCodeView ? 'Visual' : 'HTML'}
             </button>
           </div>
         )}
       </div>
 
-      {/* Editor Body */}
-      <div className="flex-1 flex flex-col min-h-0 border border-slate-200 rounded-xl bg-white focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-400 overflow-hidden transition-all">
+      {/* Editor Surface */}
+      <div className="flex-1 flex flex-col min-h-0 border border-slate-200/90 rounded-xl bg-white focus-within:ring-2 focus-within:ring-[#0b57d0]/15 focus-within:border-[#0b57d0] overflow-hidden transition-all">
         {format === 'plaintext' ? (
           <textarea
             value={value}
             onFocus={onFocus}
             onChange={(e) => onChange(e.target.value)}
             placeholder={placeholder}
-            className="w-full flex-1 h-full p-3 font-sans text-xs text-slate-800 leading-relaxed outline-none border-none resize-none min-h-[260px] bg-white overflow-y-auto"
+            className="w-full flex-1 h-full p-3 font-sans text-xs text-slate-800 leading-relaxed outline-none border-none resize-none min-h-[200px] bg-white overflow-y-auto"
           />
         ) : isCodeView ? (
           <textarea
@@ -250,7 +253,7 @@ export default function GmailComposer({
             onFocus={onFocus}
             onChange={(e) => onChange(e.target.value)}
             placeholder="<p>Write your email HTML here...</p>"
-            className="w-full flex-1 h-full p-3 font-mono text-xs text-slate-800 leading-relaxed outline-none border-none bg-slate-50/50 resize-none min-h-[260px] overflow-y-auto"
+            className="w-full flex-1 h-full p-3 font-mono text-xs text-slate-800 leading-relaxed outline-none border-none bg-slate-50/50 resize-none min-h-[200px] overflow-y-auto"
           />
         ) : (
           <div
@@ -266,7 +269,7 @@ export default function GmailComposer({
             onKeyUp={saveSelection}
             onMouseUp={saveSelection}
             onInput={handleInput}
-            className="gmail-editor-content flex-1 h-full p-3.5 outline-none text-slate-800 text-[14px] leading-relaxed min-h-[260px] overflow-y-auto select-text bg-white"
+            className="gmail-editor-content flex-1 h-full p-3.5 outline-none text-slate-800 text-[14px] leading-relaxed min-h-[200px] overflow-y-auto select-text bg-white"
           />
         )}
       </div>

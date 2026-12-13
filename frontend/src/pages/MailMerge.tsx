@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -8,10 +8,16 @@ import {
   deleteCampaign,
   getMailMergeEstimate,
   fetchGoogleSheet,
+  previewMailMerge,
+  analyzeSpamRisk,
+  verifyRecipients,
 } from '../api';
+import type { SpamAnalysisResponse, VerifyRecipientsResponse } from '../types';
 import { useAuth } from '../context/AuthContext';
 import GmailComposer from '../components/GmailComposer';
 import SignatureEditor from '../components/SignatureEditor';
+import StatCard from '../components/StatCard';
+import { formatDate } from '../utils/date';
 
 interface RecipientRow {
   email: string;
@@ -34,26 +40,48 @@ const DEFAULT_SIGNATURES: EmailSignature[] = [
 ];
 
 const FOLDER_TITLES: Record<string, string> = {
-  all: 'Mail Merge & Outreach',
-  inbox: 'Inbox',
+  all: 'Mail Merge Workspace',
+  inbox: 'Inbox Replies',
   starred: 'Starred Mails',
   sent: 'Sent Mails',
   drafts: 'Drafts',
   scheduled: 'Scheduled Mails',
-  spam: 'Spam',
+  spam: 'Bounces & Spam',
   trash: 'Trash',
+};
+
+const emitStorageUpdate = () => {
+  window.dispatchEvent(new CustomEvent('mailmerge-storage-updated'));
 };
 
 export default function MailMerge() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const activeFolder = searchParams.get('folder') || 'all';
+  const urlQuery = searchParams.get('q') || '';
   const queryClient = useQueryClient();
 
+  const [localSearch, setLocalSearch] = useState(urlQuery);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused' | 'draft'>('all');
+
+  useEffect(() => {
+    setLocalSearch(urlQuery);
+  }, [urlQuery]);
+
+  // Starred & Trashed IDs persisted in localStorage
   const [starredIds, setStarredIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('mailmerge_starred_ids');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [trashedIds, setTrashedIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('mailmerge_trashed_ids');
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -66,6 +94,7 @@ export default function MailMerge() {
       const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
       try {
         localStorage.setItem('mailmerge_starred_ids', JSON.stringify(next));
+        emitStorageUpdate();
       } catch {
         // ignore storage errors
       }
@@ -73,10 +102,50 @@ export default function MailMerge() {
     });
   };
 
-  // Compose Window State (Gmail style floating/fullscreen window)
+  const moveToTrash = (e: React.MouseEvent, id: string, name: string) => {
+    e.stopPropagation();
+    setTrashedIds((prev) => {
+      const next = prev.includes(id) ? prev : [...prev, id];
+      try {
+        localStorage.setItem('mailmerge_trashed_ids', JSON.stringify(next));
+        emitStorageUpdate();
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    showToastMessage(`Moved "${name}" to Trash`, 'info');
+  };
+
+  const restoreFromTrash = (e: React.MouseEvent, id: string, name: string) => {
+    e.stopPropagation();
+    setTrashedIds((prev) => {
+      const next = prev.filter((item) => item !== id);
+      try {
+        localStorage.setItem('mailmerge_trashed_ids', JSON.stringify(next));
+        emitStorageUpdate();
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    showToastMessage(`Restored "${name}"`, 'success');
+  };
+
+  // Compose Window State
   const [isComposeOpen, setIsComposeOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(true);
   const [isMinimized, setIsMinimized] = useState(false);
+  const [mobileComposeTab, setMobileComposeTab] = useState<'compose' | 'recipients' | 'preview'>(
+    'compose',
+  );
+  const [showDesktopPreview, setShowDesktopPreview] = useState(false);
+  const [previewIdx, setPreviewIdx] = useState(0);
+
+  // Pre-flight Spam & Recipient Verification State
+  const [spamResult, setSpamResult] = useState<SpamAnalysisResponse | null>(null);
+  const [verifyResult, setVerifyResult] = useState<VerifyRecipientsResponse | null>(null);
+  const [isRunningCheck, setIsRunningCheck] = useState(false);
 
   // Step 1: CSV / Google Sheet Import Prompt Modal State
   const [isCsvPromptOpen, setIsCsvPromptOpen] = useState(false);
@@ -91,14 +160,14 @@ export default function MailMerge() {
     nameColumn?: string | null;
   } | null>(null);
 
-  // Recipients & CSV
+  // Recipients & Tabular Data
   const [csvFileName, setCsvFileName] = useState<string>('');
   const [csvHeaders, setCsvHeaders] = useState<string[]>([]);
   const [recipients, setRecipients] = useState<RecipientRow[]>([]);
   const [availableTags, setAvailableTags] = useState<string[]>(['name', 'email']);
   const [showCsvPreview, setShowCsvPreview] = useState(true);
-  const [showCc, setShowCc] = useState(true);
-  const [showBcc, setShowBcc] = useState(true);
+  const [showCc, setShowCc] = useState(false);
+  const [showBcc, setShowBcc] = useState(false);
   const [ccEmails, setCcEmails] = useState('');
   const [bccEmails, setBccEmails] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -106,6 +175,20 @@ export default function MailMerge() {
   // Email Content
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('<p>Hello,</p><p><br/></p>');
+  const [savedLocalDraft, setSavedLocalDraft] = useState<{
+    subject: string;
+    body: string;
+    csvFileName: string;
+    recipientsCount: number;
+    updatedAt: string;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem('mailmerge_unsent_draft');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
 
   const [activeField, setActiveField] = useState<'subject' | 'body'>('body');
   const subjectInputRef = useRef<HTMLInputElement>(null);
@@ -113,7 +196,22 @@ export default function MailMerge() {
 
   // Sending, Schedule Send & Toast State
   const [isSending, setIsSending] = useState(false);
-  const [toast, setToast] = useState<{ message: string; type: 'info' | 'success' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    type: 'info' | 'success' | 'error';
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToastMessage = (
+    message: string,
+    type: 'info' | 'success' | 'error' = 'info',
+    duration = 5000,
+  ) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ message, type });
+    toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
+  };
+
   const [showTestModal, setShowTestModal] = useState(false);
   const [testEmailAddress, setTestEmailAddress] = useState(user?.email || '');
   const [showSendMenu, setShowSendMenu] = useState(false);
@@ -129,19 +227,97 @@ export default function MailMerge() {
     Array<{ filename: string; content_type: string; content_b64: string; size: number }>
   >([]);
 
+  // Persist unsent compose draft automatically when open
+  useEffect(() => {
+    if (!isComposeOpen) return;
+    if (!subject.trim() && recipients.length === 0) return;
+    const snapshot = {
+      subject,
+      body,
+      ccEmails,
+      bccEmails,
+      csvFileName,
+      csvHeaders,
+      recipients: recipients.slice(0, 500),
+      availableTags,
+      activeSheetUrl,
+      recipientsCount: recipients.length,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      localStorage.setItem('mailmerge_unsent_draft', JSON.stringify(snapshot));
+      setSavedLocalDraft({
+        subject,
+        body,
+        csvFileName,
+        recipientsCount: recipients.length,
+        updatedAt: snapshot.updatedAt,
+      });
+      emitStorageUpdate();
+    } catch {
+      // ignore quota errors
+    }
+  }, [
+    isComposeOpen,
+    subject,
+    body,
+    ccEmails,
+    bccEmails,
+    csvFileName,
+    csvHeaders,
+    recipients,
+    availableTags,
+    activeSheetUrl,
+  ]);
+
+  const clearSavedLocalDraft = () => {
+    try {
+      localStorage.removeItem('mailmerge_unsent_draft');
+      setSavedLocalDraft(null);
+      emitStorageUpdate();
+    } catch {
+      // ignore
+    }
+  };
+
+  const resumeSavedLocalDraft = () => {
+    try {
+      const raw = localStorage.getItem('mailmerge_unsent_draft');
+      if (!raw) return;
+      const snap = JSON.parse(raw);
+      setSubject(snap.subject || '');
+      setBody(snap.body || '<p>Hello,</p><p><br/></p>');
+      setCcEmails(snap.ccEmails || '');
+      setBccEmails(snap.bccEmails || '');
+      setShowCc(Boolean(snap.ccEmails));
+      setShowBcc(Boolean(snap.bccEmails));
+      setCsvFileName(snap.csvFileName || '');
+      setCsvHeaders(snap.csvHeaders || []);
+      setRecipients(snap.recipients || []);
+      setAvailableTags(snap.availableTags || ['name', 'email']);
+      setActiveSheetUrl(snap.activeSheetUrl || null);
+      setIsComposeOpen(true);
+      setIsMaximized(true);
+      setIsMinimized(false);
+    } catch {
+      // ignore
+    }
+  };
+
   const handleAttachmentFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const maxTotal = 15 * 1024 * 1024;
     let currentSize = attachments.reduce((acc, a) => acc + a.size, 0);
-    const added: Array<{ filename: string; content_type: string; content_b64: string; size: number }> = [];
+    const added: Array<{
+      filename: string;
+      content_type: string;
+      content_b64: string;
+      size: number;
+    }> = [];
 
     for (const file of Array.from(files)) {
       if (currentSize + file.size > maxTotal) {
-        setToast({
-          message: 'Total attachment size cannot exceed 15 MB.',
-          type: 'error',
-        });
-        setTimeout(() => setToast(null), 5000);
+        showToastMessage('Total attachment size cannot exceed 15 MB.', 'error');
         break;
       }
       const b64 = await new Promise<string>((resolve, reject) => {
@@ -177,7 +353,88 @@ export default function MailMerge() {
     enabled: isComposeOpen && recipients.length > 0,
   });
 
-  // Gmail-Style Signature State
+  // Live personalized preview query when preview panel/tab is open
+  const safePreviewIdx = recipients.length
+    ? Math.min(previewIdx, recipients.length - 1)
+    : 0;
+  const activePreviewRecipient = recipients[safePreviewIdx];
+
+  const { data: livePreview, isLoading: isPreviewLoading } = useQuery({
+    queryKey: [
+      'mail-merge-live-preview',
+      subject,
+      body,
+      activePreviewRecipient?.email,
+      safePreviewIdx,
+    ],
+    queryFn: () =>
+      previewMailMerge({
+        subject_template: subject || '(No subject)',
+        body_template: body,
+        format: 'html',
+        recipient: activePreviewRecipient
+          ? {
+              email: activePreviewRecipient.email,
+              name: activePreviewRecipient.name,
+              custom_fields: activePreviewRecipient.custom_fields,
+            }
+          : { email: 'recipient@example.com', name: 'Sample Contact' },
+      }),
+    enabled:
+      isComposeOpen &&
+      (showDesktopPreview || mobileComposeTab === 'preview'),
+  });
+
+  const runDeliverabilityAudit = async () => {
+    setIsRunningCheck(true);
+    try {
+      const [spam, ver] = await Promise.all([
+        analyzeSpamRisk(subject, body),
+        recipients.length > 0
+          ? verifyRecipients(
+              recipients.slice(0, 300).map((r) => ({
+                email: r.email,
+                name: r.name,
+                custom_fields: r.custom_fields,
+              })),
+            )
+          : Promise.resolve(null),
+      ]);
+      setSpamResult(spam);
+      setVerifyResult(ver);
+    } catch (err: any) {
+      showToastMessage(
+        err?.response?.data?.detail || 'Failed to run deliverability check',
+        'error',
+      );
+    } finally {
+      setIsRunningCheck(false);
+    }
+  };
+
+  const applyTypoSuggestions = () => {
+    if (!verifyResult || verifyResult.typos.length === 0) return;
+    const typoMap = new Map<string, string>();
+    for (const t of verifyResult.typos) {
+      if (t.suggestion) typoMap.set(t.email.toLowerCase(), t.suggestion);
+    }
+    if (typoMap.size === 0) return;
+    setRecipients((prev) =>
+      prev.map((r) => {
+        const fixed = typoMap.get(r.email.toLowerCase());
+        if (!fixed) return r;
+        return {
+          ...r,
+          email: fixed,
+          custom_fields: { ...r.custom_fields, email: fixed },
+        };
+      }),
+    );
+    setVerifyResult(null);
+    showToastMessage(`Fixed ${typoMap.size} email domain typo(s).`, 'success');
+  };
+
+  // Signature State
   const [signatures, setSignatures] = useState<EmailSignature[]>(() => {
     try {
       const saved = localStorage.getItem('mailmerge_signatures');
@@ -207,7 +464,6 @@ export default function MailMerge() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Sync signatures & default signature from Settings whenever Compose opens
   useEffect(() => {
     if (!isComposeOpen) return;
     try {
@@ -227,7 +483,7 @@ export default function MailMerge() {
         }
       }
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [isComposeOpen]);
 
@@ -236,13 +492,14 @@ export default function MailMerge() {
     try {
       localStorage.setItem('mailmerge_signatures', JSON.stringify(next));
     } catch {
-      // ignore storage errors
+      // ignore
     }
   };
 
   const applySignature = (sigId: string | null) => {
-    // Remove any existing signature block
-    const stripped = body.replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '').trimEnd();
+    const stripped = body
+      .replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '')
+      .trimEnd();
     if (!sigId) {
       setBody(stripped);
       setActiveSignatureId(null);
@@ -275,18 +532,22 @@ export default function MailMerge() {
     const trimmedName = sigNameInput.trim() || 'My Signature';
     const htmlContent = sigContentInput.trim();
     if (!htmlContent) {
-      alert('Please add your signature content.');
+      showToastMessage('Please add signature content before saving.', 'error');
       return;
     }
 
     if (editingSigId) {
       const updated = signatures.map((s) =>
-        s.id === editingSigId ? { ...s, name: trimmedName, content: htmlContent } : s
+        s.id === editingSigId ? { ...s, name: trimmedName, content: htmlContent } : s,
       );
       persistSignatures(updated);
       if (activeSignatureId === editingSigId) {
-        const stripped = body.replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '').trimEnd();
-        setBody(`${stripped}<div data-signature="true" style="margin-top:16px;">${htmlContent}</div>`);
+        const stripped = body
+          .replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '')
+          .trimEnd();
+        setBody(
+          `${stripped}<div data-signature="true" style="margin-top:16px;">${htmlContent}</div>`,
+        );
       }
     } else {
       const newSig: EmailSignature = {
@@ -296,20 +557,23 @@ export default function MailMerge() {
       };
       const updated = [...signatures, newSig];
       persistSignatures(updated);
-      const stripped = body.replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '').trimEnd();
-      setBody(`${stripped}<div data-signature="true" style="margin-top:16px;">${htmlContent}</div>`);
+      const stripped = body
+        .replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '')
+        .trimEnd();
+      setBody(
+        `${stripped}<div data-signature="true" style="margin-top:16px;">${htmlContent}</div>`,
+      );
       setActiveSignatureId(newSig.id);
     }
     setShowSignatureModal(false);
   };
 
-  // Fetch recent campaigns to show in background (Gmail Sent/Outreach style)
   const { data: campaigns, isLoading: isCampaignsLoading } = useQuery({
     queryKey: ['campaigns'],
     queryFn: listCampaigns,
+    refetchInterval: 20000,
   });
 
-  // Listen for "Send Mails" event from Sidebar
   useEffect(() => {
     const handleOpenCompose = () => {
       setSheetImportError(null);
@@ -329,7 +593,6 @@ export default function MailMerge() {
     return cleaned || `column_${fallbackIdx + 1}`;
   };
 
-  // Import recipients directly from a Google Sheets URL
   const handleGoogleSheetImport = async (overrideUrl?: string) => {
     const targetUrl = (overrideUrl ?? googleSheetUrl).trim();
     if (!targetUrl) {
@@ -351,18 +614,20 @@ export default function MailMerge() {
         emailColumn: res.email_column,
         nameColumn: res.name_column,
       });
+      setPreviewIdx(0);
+      setVerifyResult(null);
       setIsCsvPromptOpen(false);
       setIsComposeOpen(true);
       setIsMaximized(true);
       setIsMinimized(false);
       setShowCsvPreview(true);
-      setToast({
-        message: `Imported ${res.valid_recipients} recipients from "${res.sheet_title}" (Email: ${res.email_column}${
-          res.name_column ? `, Name: ${res.name_column}` : ''
-        })`,
-        type: 'success',
-      });
-      setTimeout(() => setToast(null), 5000);
+      setMobileComposeTab('compose');
+      showToastMessage(
+        `Imported ${res.valid_recipients} recipients from "${res.sheet_title}" (Email: ${
+          res.email_column
+        }${res.name_column ? `, Name: ${res.name_column}` : ''})`,
+        'success',
+      );
     } catch (err: any) {
       const detail = err?.response?.data?.detail;
       const msg =
@@ -371,15 +636,13 @@ export default function MailMerge() {
           : err?.message || 'Failed to import Google Sheet. Ensure link sharing is enabled.';
       setSheetImportError(msg);
       if (!isCsvPromptOpen) {
-        setToast({ message: msg, type: 'error' });
-        setTimeout(() => setToast(null), 5000);
+        showToastMessage(msg, 'error');
       }
     } finally {
       setIsFetchingSheet(false);
     }
   };
 
-  // Process a File object
   const processCSVFile = (file: File) => {
     setCsvFileName(file.name);
     const reader = new FileReader();
@@ -391,7 +654,6 @@ export default function MailMerge() {
     reader.readAsText(file);
   };
 
-  // Parse CSV file
   const handleCSVUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -406,7 +668,10 @@ export default function MailMerge() {
       .filter((l) => l.length > 0);
 
     if (lines.length < 2) {
-      alert('CSV must contain a header row and at least one contact row.');
+      showToastMessage(
+        'CSV must contain a header row and at least one contact row.',
+        'error',
+      );
       return;
     }
 
@@ -441,7 +706,6 @@ export default function MailMerge() {
       .slice(1)
       .map((ln) => splitLine(ln).map((c) => c.replace(/^["']|["']$/g, '').trim()));
 
-    // Auto-detect email column by header AND verify against cell values
     const extractEmail = (cell: string): string => {
       if (!cell) return '';
       const trimmed = cell.trim();
@@ -459,20 +723,28 @@ export default function MailMerge() {
     );
 
     let emailIdx = headers.findIndex((h) =>
-      /^(email|e-mail|mail|email_id|email_address|work_email|official_email|contact_email)$/i.test(h),
+      /^(email|e-mail|mail|email_id|email_address|work_email|official_email|contact_email)$/i.test(
+        h,
+      ),
     );
     if (emailIdx === -1) emailIdx = headers.findIndex((h) => /email|\bmail\b/i.test(h));
-    if ((emailIdx === -1 || emailHitsPerCol[emailIdx] === 0) && emailHitsPerCol[bestValueCol] > 0) {
+    if (
+      (emailIdx === -1 || emailHitsPerCol[emailIdx] === 0) &&
+      emailHitsPerCol[bestValueCol] > 0
+    ) {
       emailIdx = bestValueCol;
     }
     if (emailIdx === -1) emailIdx = 0;
 
-    // Find name column
     let nameIdx = headers.findIndex(
-      (h, idx) => idx !== emailIdx && /^(name|full_name|first_name|contact_name|recipient|poc_name)$/i.test(h),
+      (h, idx) =>
+        idx !== emailIdx &&
+        /^(name|full_name|first_name|contact_name|recipient|poc_name)$/i.test(h),
     );
     if (nameIdx === -1) {
-      nameIdx = headers.findIndex((h, idx) => idx !== emailIdx && /^(poc|contact_person|founder)$/i.test(h));
+      nameIdx = headers.findIndex(
+        (h, idx) => idx !== emailIdx && /^(poc|contact_person|founder)$/i.test(h),
+      );
     }
     if (nameIdx === -1) {
       nameIdx = headers.findIndex(
@@ -516,7 +788,7 @@ export default function MailMerge() {
     }
 
     if (rows.length === 0) {
-      alert('No valid email addresses were detected in the uploaded CSV.');
+      showToastMessage('No valid email addresses were detected in the CSV.', 'error');
       return;
     }
 
@@ -529,19 +801,17 @@ export default function MailMerge() {
       emailColumn: headers[emailIdx] || 'Email',
       nameColumn: nameIdx !== -1 ? headers[nameIdx] : null,
     });
+    setPreviewIdx(0);
+    setVerifyResult(null);
     setIsCsvPromptOpen(false);
     setIsComposeOpen(true);
     setIsMaximized(true);
     setIsMinimized(false);
     setShowCsvPreview(true);
-    setToast({
-      message: `Loaded ${rows.length} recipients from ${filename}`,
-      type: 'info',
-    });
-    setTimeout(() => setToast(null), 4000);
+    setMobileComposeTab('compose');
+    showToastMessage(`Loaded ${rows.length} recipients from ${filename}`, 'info');
   };
 
-  // Load sample dataset
   const loadSampleDataset = () => {
     const sampleCSV = `Email,Name,Company Name,POC
 shekokarrohan2007@gmail.com,LEAP India,LEAP India,Yashashree Borges
@@ -551,7 +821,6 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     parseCSVContent(sampleCSV, 'Sample_Contacts.csv');
   };
 
-  // Deduplicate recipients
   const deduplicateRecipients = () => {
     const seen = new Set<string>();
     const unique: RecipientRow[] = [];
@@ -564,14 +833,12 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     }
     const removedCount = recipients.length - unique.length;
     setRecipients(unique);
-    setToast({
-      message: `Removed ${removedCount} duplicate contact(s). ${unique.length} unique recipients ready.`,
-      type: 'success',
-    });
-    setTimeout(() => setToast(null), 4000);
+    showToastMessage(
+      `Removed ${removedCount} duplicate contact(s). ${unique.length} unique recipients ready.`,
+      'success',
+    );
   };
 
-  // Insert variable token into active field (Subject or Body)
   const insertToken = (tag: string) => {
     const placeholder = `{{ ${tag} }}`;
     if (activeField === 'subject' && subjectInputRef.current) {
@@ -592,27 +859,26 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     }
   };
 
-  // Send Mail Merge
   const handleSend = async () => {
     if (recipients.length === 0) {
-      alert('Please select or upload at least one recipient (CSV file).');
+      showToastMessage('Please import recipients via CSV or Google Sheet first.', 'error');
       return;
     }
     if (!subject.trim()) {
-      alert('Subject line cannot be empty.');
+      showToastMessage('Subject line cannot be empty.', 'error');
       return;
     }
     if (!body.trim()) {
-      alert('Message body cannot be empty.');
+      showToastMessage('Message body cannot be empty.', 'error');
       return;
     }
 
     setIsSending(true);
-    setToast({ message: `Sending mail merge to ${recipients.length} recipients...`, type: 'info' });
+    showToastMessage(`Dispatching mail merge to ${recipients.length} recipients...`, 'info');
 
     try {
       const res = await executeMailMerge({
-        campaign_name: subject.slice(0, 40) || 'Mail Merge',
+        campaign_name: subject.slice(0, 60) || 'Mail Merge',
         subject_template: subject,
         body_template: body,
         format: 'html',
@@ -636,6 +902,8 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       });
 
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      clearSavedLocalDraft();
       setIsSending(false);
       setIsComposeOpen(false);
       setAttachments([]);
@@ -643,47 +911,42 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       const queued = res.queued_count ?? 0;
       const cap = res.daily_cap ?? 100;
       const finishStr = res.estimated_completion_label
-        ? ` Est. completion: ${res.estimated_completion_label} (${res.estimated_duration_label || ''}).`
+        ? ` Est. completion: ${res.estimated_completion_label}.`
         : '';
       const toastMsg =
         queued > 0
-          ? `✓ Safe Sending active: sending ${imm} now and scheduling ${queued} in office hours (max ${cap}/day).${finishStr}`
-          : `✓ Safe Sending active: dispatching ${imm} emails with 5–12s human-like delays.`;
-      setToast({
-        message: toastMsg,
-        type: 'success',
-      });
-      setTimeout(() => setToast(null), 8000);
+          ? `Safe Sending active: dispatching ${imm} now and scheduling ${queued} across office hours (max ${cap}/day).${finishStr}`
+          : `Safe Sending active: dispatching ${imm} emails with 5-12s human-like pacing.`;
+      showToastMessage(toastMsg, 'success', 8000);
     } catch (err: any) {
       setIsSending(false);
       const msg = err.response?.data?.detail || err.message || 'Failed to dispatch email';
-      setToast({ message: `Error sending mail merge: ${msg}`, type: 'error' });
+      showToastMessage(`Error sending mail merge: ${msg}`, 'error');
     }
   };
 
-  // Schedule Send Mail Merge
   const handleScheduleSend = async () => {
     if (recipients.length === 0) {
-      alert('Please select or upload at least one recipient (CSV file).');
+      showToastMessage('Please import recipients via CSV or Google Sheet first.', 'error');
       return;
     }
     if (!subject.trim()) {
-      alert('Subject line cannot be empty.');
+      showToastMessage('Subject line cannot be empty.', 'error');
       return;
     }
     if (!body.trim()) {
-      alert('Message body cannot be empty.');
+      showToastMessage('Message body cannot be empty.', 'error');
       return;
     }
     if (!scheduleDateTime) {
-      alert('Please pick a date and time to schedule.');
+      showToastMessage('Please pick a date and time to schedule.', 'error');
       return;
     }
 
     setIsSending(true);
     try {
       await executeMailMerge({
-        campaign_name: subject.slice(0, 40) || 'Scheduled Mail Merge',
+        campaign_name: subject.slice(0, 60) || 'Scheduled Mail Merge',
         subject_template: subject,
         body_template: body,
         format: 'html',
@@ -708,26 +971,29 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       });
 
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      clearSavedLocalDraft();
       setIsSending(false);
       setShowScheduleModal(false);
       setIsComposeOpen(false);
       setAttachments([]);
-      setToast({
-        message: `✓ Scheduled! ${recipients.length} emails queued for ${new Date(scheduleDateTime).toLocaleString()}.`,
-        type: 'success',
-      });
-      setTimeout(() => setToast(null), 6000);
+      showToastMessage(
+        `Scheduled ${recipients.length} emails for ${new Date(
+          scheduleDateTime,
+        ).toLocaleString()}.`,
+        'success',
+        6000,
+      );
     } catch (err: any) {
       setIsSending(false);
       const msg = err.response?.data?.detail || err.message || 'Failed to schedule email';
-      setToast({ message: `Error scheduling mail merge: ${msg}`, type: 'error' });
+      showToastMessage(`Error scheduling mail merge: ${msg}`, 'error');
     }
   };
 
-  // Send Test Email
   const handleSendTest = async () => {
     if (!testEmailAddress || !testEmailAddress.includes('@')) {
-      alert('Please enter a valid destination email address for the test.');
+      showToastMessage('Please enter a valid destination email address for the test.', 'error');
       return;
     }
 
@@ -741,7 +1007,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
       await sendTestMailMerge({
         test_email: testEmailAddress,
-        subject_template: subject,
+        subject_template: subject || 'Test Mail Merge',
         body_template: body,
         format: 'html',
         recipient_data: {
@@ -760,17 +1026,15 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
       setIsSending(false);
       setShowTestModal(false);
-      setToast({ message: `✓ Test email sent to ${testEmailAddress}`, type: 'success' });
-      setTimeout(() => setToast(null), 4000);
+      showToastMessage(`Test email sent to ${testEmailAddress}`, 'success');
     } catch (err: any) {
       setIsSending(false);
       const msg = err.response?.data?.detail || err.message || 'Failed to send test';
-      alert(`Test send failed: ${msg}`);
+      showToastMessage(`Test send failed: ${msg}`, 'error');
     }
   };
 
-  // Count duplicate recipients if any
-  const duplicateCount = React.useMemo(() => {
+  const duplicateCount = useMemo(() => {
     const seen = new Set<string>();
     let dupes = 0;
     for (const r of recipients) {
@@ -781,33 +1045,69 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     return dupes;
   }, [recipients]);
 
-  const filteredCampaigns = React.useMemo(() => {
-    const list = campaigns || [];
-    switch (activeFolder) {
-      case 'inbox':
-        return list.filter((c) => (c.summary?.reply_rate ?? 0) > 0);
-      case 'starred':
-        return list.filter((c) => starredIds.includes(String(c.id)));
-      case 'sent':
-        return list.filter((c) => c.status === 'active' || (c.summary?.sent ?? 0) > 0);
-      case 'drafts':
-        return list.filter((c) => c.status === 'draft');
-      case 'scheduled':
-        return list.filter((c) => (c.status as string) === 'scheduled');
-      case 'spam':
-        return list.filter((c) => (c.status as string) === 'spam');
-      case 'trash':
-        return list.filter((c) => c.status === 'archived' || (c.status as string) === 'trash');
-      default:
-        return list;
+  // Overview KPIs across non-trashed campaigns
+  const workspaceTotals = useMemo(() => {
+    const active = (campaigns || []).filter((c) => !trashedIds.includes(String(c.id)));
+    let sent = 0;
+    let opens = 0;
+    let replies = 0;
+    let pending = 0;
+    for (const c of active) {
+      sent += c.summary?.sent ?? 0;
+      opens += c.summary?.opens ?? 0;
+      replies += c.summary?.replies ?? 0;
+      pending += c.summary?.pending ?? 0;
     }
-  }, [campaigns, activeFolder, starredIds]);
+    return {
+      campaignsCount: active.length,
+      sent,
+      opens,
+      replies,
+      pending,
+    };
+  }, [campaigns, trashedIds]);
 
-  const folderTitle = FOLDER_TITLES[activeFolder] || 'Mail Merge & Outreach';
+  const filteredCampaigns = useMemo(() => {
+    const all = campaigns || [];
+    const baseList =
+      activeFolder === 'trash'
+        ? all.filter((c) => trashedIds.includes(String(c.id)))
+        : all.filter((c) => !trashedIds.includes(String(c.id)));
+
+    const folderFiltered = baseList.filter((c) => {
+      switch (activeFolder) {
+        case 'inbox':
+          return (c.summary?.replies ?? 0) > 0;
+        case 'starred':
+          return starredIds.includes(String(c.id));
+        case 'sent':
+          return (c.summary?.sent ?? 0) > 0;
+        case 'drafts':
+          return c.status === 'draft';
+        case 'scheduled':
+          return (c.summary?.pending ?? 0) > 0;
+        case 'spam':
+          return (c.summary?.bounces ?? 0) > 0;
+        case 'trash':
+          return true;
+        default:
+          return true;
+      }
+    });
+
+    const q = localSearch.trim().toLowerCase();
+    return folderFiltered.filter((c) => {
+      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      if (q && !c.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [campaigns, activeFolder, starredIds, trashedIds, localSearch, statusFilter]);
+
+  const folderTitle = FOLDER_TITLES[activeFolder] || 'Mail Merge Workspace';
 
   return (
-    <div className="relative min-h-[calc(100vh-5rem)]">
-      {/* Hidden File Input for CSV (available globally for Upload Prompt & Compose) */}
+    <div className="relative w-full space-y-4 pb-16 animate-enter">
+      {/* Hidden CSV Input */}
       <input
         ref={fileInputRef}
         type="file"
@@ -816,119 +1116,417 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         className="hidden"
       />
 
-      {/* Background: Gmail Style Outreach Dashboard */}
-      <div className="max-w-6xl mx-auto space-y-4">
-        {/* Top Action Bar */}
-        <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-semibold text-slate-900">{folderTitle}</h1>
-          </div>
+      {/* Workspace Header Card */}
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+            {folderTitle}
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Import contacts from a CSV file or live Google Sheet link, personalize merge fields, and track every reply
+          </p>
         </div>
 
-        {/* Recent Outreach List (Clean Light Card) */}
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-          <div className="bg-slate-50/80 px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs font-semibold text-slate-600 uppercase tracking-wider">
-            <span>{activeFolder === 'all' ? 'Recent Outreach Campaigns' : folderTitle}</span>
-            <span>Total: {filteredCampaigns.length}</span>
-          </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setSheetImportError(null);
+              setImportSourceTab('gsheet');
+              setIsCsvPromptOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/90 text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <svg className="w-3.5 h-3.5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244" />
+            </svg>
+            <span>Google Sheet Link</span>
+          </button>
 
-          {isCampaignsLoading ? (
-            <div className="p-8 text-center text-sm text-slate-500">Loading outreach activity...</div>
-          ) : filteredCampaigns.length === 0 ? (
-            <div className="p-12 text-center space-y-3">
-              <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
-                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-                </svg>
-              </div>
-              <div className="text-sm font-medium text-slate-700">
-                {activeFolder === 'inbox'
-                  ? 'No received mails yet'
-                  : activeFolder === 'all'
-                  ? 'No mail merge outreach sent yet'
-                  : `No ${folderTitle.toLowerCase()} found`}
-              </div>
-              <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                {activeFolder === 'inbox'
-                  ? 'All incoming emails and replies received by your account will appear here.'
-                  : <>Click <strong>Send Mails</strong> in the sidebar to upload a CSV file of recipients and write your mail draft in full screen.</>}
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {filteredCampaigns.map((c) => {
-                const isStarred = starredIds.includes(String(c.id));
-                return (
-                  <div
-                    key={c.id}
-                    onClick={() => navigate(`/campaigns/${c.id}`)}
-                    className="px-4 py-3.5 hover:bg-slate-50/80 cursor-pointer flex items-center justify-between transition-colors"
-                  >
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={(e) => toggleStar(e, String(c.id))}
-                        className={`p-1 rounded hover:bg-slate-100 transition-colors cursor-pointer ${
-                          isStarred ? 'text-amber-400' : 'text-slate-300 hover:text-amber-400'
-                        }`}
-                        title={isStarred ? 'Unstar' : 'Star'}
-                      >
-                        <svg className="w-4 h-4" fill={isStarred ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
-                        </svg>
-                      </button>
-                      <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                      <div>
-                        <div className="text-sm font-semibold text-slate-800">{c.name}</div>
-                        <div className="text-xs text-slate-500">
-                          {c.summary?.recipients ?? c.summary?.sent ?? 0} recipients &bull; Status: {c.status}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-xs font-medium text-blue-600 hover:underline">
-                        View Report &rarr;
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          if (!window.confirm(`Delete "${c.name}"?`)) return;
-                          try {
-                            await deleteCampaign(c.id);
-                            queryClient.invalidateQueries({ queryKey: ['campaigns'] });
-                            setToast({ message: `Deleted "${c.name}"`, type: 'info' });
-                            setTimeout(() => setToast(null), 3000);
-                          } catch (err: any) {
-                            const msg = err?.response?.data?.detail || err?.message || 'Failed to delete';
-                            setToast({ message: `Delete failed: ${msg}`, type: 'error' });
-                          }
-                        }}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
-                        title="Delete"
-                      >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                        </svg>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setSheetImportError(null);
+              setImportSourceTab('csv');
+              setIsCsvPromptOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" />
+            </svg>
+            <span>New Mail Merge</span>
+          </button>
         </div>
       </div>
 
+      {/* Quick Summary KPIs on Main Workspace */}
+      {activeFolder === 'all' && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <StatCard
+            label="Outreach Batches"
+            value={workspaceTotals.campaignsCount}
+            sub="Active & historical"
+            accent="slate"
+          />
+          <StatCard
+            label="Emails Delivered"
+            value={workspaceTotals.sent.toLocaleString()}
+            sub={
+              workspaceTotals.pending > 0
+                ? `${workspaceTotals.pending} queued in office hours`
+                : 'Queue clear'
+            }
+            accent="blue"
+          />
+          <StatCard
+            label="Recipients Seen"
+            value={workspaceTotals.opens.toLocaleString()}
+            badge={
+              workspaceTotals.sent > 0
+                ? `${((workspaceTotals.opens / workspaceTotals.sent) * 100).toFixed(1)}%`
+                : undefined
+            }
+            sub="Unique opened recipients"
+            accent="emerald"
+          />
+          <StatCard
+            label="Replies Detected"
+            value={workspaceTotals.replies.toLocaleString()}
+            badge={
+              workspaceTotals.sent > 0
+                ? `${((workspaceTotals.replies / workspaceTotals.sent) * 100).toFixed(1)}%`
+                : undefined
+            }
+            sub="Auto-tracked via Gmail / IMAP"
+            accent="amber"
+          />
+        </div>
+      )}
+
+      {/* Unsent Local Compose Draft Banner (shown in Drafts or when an unsent draft exists) */}
+      {savedLocalDraft &&
+        !isComposeOpen &&
+        (activeFolder === 'drafts' || activeFolder === 'all') && (
+          <div className="bg-blue-50/70 border border-blue-200/80 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-[#0b57d0]/10 text-[#0b57d0] flex items-center justify-center shrink-0">
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
+                </svg>
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 truncate">
+                  Unsent Draft: {savedLocalDraft.subject || 'Untitled Mail Merge'}
+                </div>
+                <div className="text-[11px] text-slate-600 truncate">
+                  {savedLocalDraft.recipientsCount > 0
+                    ? `${savedLocalDraft.recipientsCount} recipients loaded (${savedLocalDraft.csvFileName || 'Sheet/CSV'})`
+                    : 'No recipient sheet attached yet'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={resumeSavedLocalDraft}
+                className="px-3 py-1.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Resume Draft
+              </button>
+              <button
+                type="button"
+                onClick={clearSavedLocalDraft}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-blue-100/60 transition-colors cursor-pointer"
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Outreach List Card */}
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
+        {/* Filter & Search Bar */}
+        <div className="bg-slate-50/70 px-4 py-3 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-slate-700">
+              {activeFolder === 'all' ? 'Outreach Campaigns' : folderTitle}
+            </span>
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200/70 text-slate-700 tabular-nums">
+              {filteredCampaigns.length}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="relative flex-1 sm:flex-initial sm:w-60">
+              <svg
+                className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+              </svg>
+              <input
+                type="search"
+                value={localSearch}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLocalSearch(val);
+                  if (!val && urlQuery) {
+                    const next = new URLSearchParams(searchParams);
+                    next.delete('q');
+                    setSearchParams(next);
+                  }
+                }}
+                placeholder="Filter by subject or title..."
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0b57d0]"
+              />
+            </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'all' | 'active' | 'paused' | 'draft')
+              }
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-[#0b57d0]"
+            >
+              <option value="all">All statuses</option>
+              <option value="active">Active</option>
+              <option value="paused">Paused</option>
+              <option value="draft">Draft</option>
+            </select>
+          </div>
+        </div>
+
+        {isCampaignsLoading ? (
+          <div className="p-10 text-center text-sm text-slate-500">
+            Loading outreach activity...
+          </div>
+        ) : filteredCampaigns.length === 0 ? (
+          <div className="p-12 text-center space-y-3">
+            <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
+              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={1.5}
+                  d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
+                />
+              </svg>
+            </div>
+            <div className="text-sm font-semibold text-slate-800">
+              {activeFolder === 'inbox'
+                ? 'No replied threads yet'
+                : activeFolder === 'all'
+                  ? 'No mail merge outreach sent yet'
+                  : `No items in ${folderTitle}`}
+            </div>
+            <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+              {activeFolder === 'inbox'
+                ? 'Campaigns that receive replies via Gmail API or IMAP will automatically surface here.'
+                : 'Upload a CSV file or paste a Google Sheet link to launch a personalized mail merge.'}
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {filteredCampaigns.map((c) => {
+              const isStarred = starredIds.includes(String(c.id));
+              const isTrashed = trashedIds.includes(String(c.id));
+              const totalRecips = c.summary?.recipients ?? 0;
+              const sentCnt = c.summary?.sent ?? 0;
+              const pendingCnt = c.summary?.pending ?? 0;
+              const opensCnt = c.summary?.opens ?? 0;
+              const repliesCnt = c.summary?.replies ?? 0;
+              const bouncesCnt = c.summary?.bounces ?? 0;
+
+              return (
+                <div
+                  key={c.id}
+                  onClick={() => navigate(`/campaigns/${c.id}`)}
+                  className="px-4 py-3.5 hover:bg-slate-50/90 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors group"
+                >
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={(e) => toggleStar(e, String(c.id))}
+                      className={`p-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer shrink-0 mt-0.5 sm:mt-0 ${
+                        isStarred
+                          ? 'text-amber-400'
+                          : 'text-slate-300 hover:text-amber-400'
+                      }`}
+                      title={isStarred ? 'Unstar' : 'Star'}
+                      aria-label={isStarred ? 'Unstar' : 'Star'}
+                    >
+                      <svg
+                        className="w-4 h-4"
+                        fill={isStarred ? 'currentColor' : 'none'}
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"
+                        />
+                      </svg>
+                    </button>
+
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 mt-2 sm:mt-0 ${
+                        c.status === 'active'
+                          ? 'bg-emerald-500'
+                          : c.status === 'paused'
+                            ? 'bg-amber-500'
+                            : 'bg-slate-400'
+                      }`}
+                    />
+
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-slate-900 truncate">
+                          {c.name}
+                        </span>
+                        <span className="px-2 py-0.2 rounded text-[10px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-600 capitalize">
+                          {c.status}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-3 flex-wrap">
+                        <span>{totalRecips} recipients</span>
+                        {c.created_at && <span>{formatDate(c.created_at)}</span>}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Metrics & Actions */}
+                  <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-3 pl-7 sm:pl-0 flex-wrap">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium tabular-nums flex-wrap">
+                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#0b57d0]">
+                        {sentCnt} sent
+                      </span>
+                      {opensCnt > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
+                          {opensCnt} seen
+                        </span>
+                      )}
+                      {repliesCnt > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800">
+                          {repliesCnt} replied
+                        </span>
+                      )}
+                      {pendingCnt > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">
+                          {pendingCnt} queued
+                        </span>
+                      )}
+                      {bouncesCnt > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700">
+                          {bouncesCnt} failed
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <span className="text-xs font-semibold text-[#0b57d0] group-hover:underline px-1.5">
+                        Report
+                      </span>
+
+                      {isTrashed ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => restoreFromTrash(e, String(c.id), c.name)}
+                            className="px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                          >
+                            Restore
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              if (
+                                !window.confirm(
+                                  `Permanently delete "${c.name}"? This cannot be undone.`,
+                                )
+                              ) {
+                                return;
+                              }
+                              try {
+                                await deleteCampaign(c.id);
+                                queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+                                showToastMessage(`Permanently deleted "${c.name}"`, 'info');
+                              } catch (err: any) {
+                                const msg =
+                                  err?.response?.data?.detail ||
+                                  err?.message ||
+                                  'Failed to delete';
+                                showToastMessage(`Delete failed: ${msg}`, 'error');
+                              }
+                            }}
+                            className="px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                          >
+                            Delete Forever
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => moveToTrash(e, String(c.id), c.name)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                          title="Move to Trash"
+                          aria-label="Move to Trash"
+                        >
+                          <svg
+                            className="w-4 h-4"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            strokeWidth={1.75}
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
+                            />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Floating Mobile Compose Action Button */}
+      {!isComposeOpen && (
+        <button
+          type="button"
+          onClick={() => {
+            setSheetImportError(null);
+            setIsCsvPromptOpen(true);
+          }}
+          className="lg:hidden fixed bottom-5 right-4 z-30 bg-slate-900 hover:bg-slate-800 text-white px-4 py-3 rounded-full shadow-elevated flex items-center gap-2 text-xs font-semibold cursor-pointer active:scale-95 transition-transform"
+        >
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" />
+          </svg>
+          <span>Send Mails</span>
+        </button>
+      )}
+
       {/* STEP 1: RECIPIENT IMPORT MODAL (CSV File OR Google Sheet Link) */}
       {isCsvPromptOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200">
-            {/* Modal Header */}
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-3 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-lg w-full overflow-hidden border border-slate-200 animate-scale-in">
             <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-sm">Import Recipients for Mail Merge</span>
-              </div>
+              <span className="font-semibold text-sm">Import Recipients for Mail Merge</span>
               <button
                 type="button"
                 onClick={() => setIsCsvPromptOpen(false)}
@@ -942,8 +1540,8 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               </button>
             </div>
 
-            {/* Source Switcher Tabs: CSV Upload vs Google Sheet Link */}
-            <div className="px-6 pt-5">
+            {/* Source Switcher Tabs */}
+            <div className="px-5 sm:px-6 pt-5">
               <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
                 <button
                   type="button"
@@ -953,7 +1551,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   }}
                   className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     importSourceTab === 'csv'
-                      ? 'bg-white text-slate-900 shadow-sm'
+                      ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -970,20 +1568,19 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   }}
                   className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     importSourceTab === 'gsheet'
-                      ? 'bg-white text-slate-900 shadow-sm'
+                      ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <svg className="w-4 h-4 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 01-1.125-1.125M3.375 19.5h7.5c.621 0 1.125-.504 1.125-1.125m-9.75 0V5.625m0 12.75v-1.5c0-.621.504-1.125 1.125-1.125m18.375 2.625V5.625m0 12.75c0 .621-.504 1.125-1.125 1.125m1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125m0 3.75h-7.5A1.125 1.125 0 0112 18.375m9.75-12.75c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125m19.5 0v1.5c0 .621-.504 1.125-1.125 1.125M2.25 5.625v1.5c0 .621.504 1.125 1.125 1.125m0 0h17.25m-17.25 0h7.5c.621 0 1.125.504 1.125 1.125M3.375 8.25c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125m17.25-3.75h-7.5c-.621 0-1.125.504-1.125 1.125m8.625-1.125c.621 0 1.125.504 1.125 1.125v1.5c0 .621-.504 1.125-1.125 1.125m-17.25 0h7.5m-7.5 0c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125M12 10.875v-1.5m0 1.5c0 .621-.504 1.125-1.125 1.125M12 10.875c0 .621.504 1.125 1.125 1.125m-2.25 0c.621 0 1.125.504 1.125 1.125M13.125 12h7.5m-7.5 0c-.621 0-1.125.504-1.125 1.125M20.625 12c.621 0 1.125.504 1.125 1.125v1.5c0 .621-.504 1.125-1.125 1.125m-17.25 0h7.5M12 14.625v-1.5m0 1.5c0 .621-.504 1.125-1.125 1.125M12 14.625c0 .621.504 1.125 1.125 1.125m-2.25 0c.621 0 1.125.504 1.125 1.125m0 1.5v-1.5m0 0c0-.621.504-1.125 1.125-1.125m0 0h7.5" />
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 01-1.125-1.125M3.375 19.5h7.5c.621 0 1.125-.504 1.125-1.125m-9.75 0V5.625m0 12.75v-1.5c0-.621.504-1.125 1.125-1.125m18.375 2.625V5.625m0 12.75c0 .621-.504 1.125-1.125 1.125m1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125m0 3.75h-7.5A1.125 1.125 0 0112 18.375m9.75-12.75c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125m19.5 0v1.5c0 .621-.504 1.125-1.125 1.125M2.25 5.625v1.5c0 .621.504 1.125 1.125 1.125m0 0h17.25m-17.25 0h7.5c.621 0 1.125.504 1.125 1.125M3.375 8.25c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125m17.25-3.75h-7.5c-.621 0-1.125.504-1.125 1.125m8.625-1.125c.621 0 1.125.504 1.125 1.125v1.5c0 .621-.504 1.125-1.125 1.125m-17.25 0h7.5" />
                   </svg>
                   <span>Google Sheet Link</span>
                 </button>
               </div>
             </div>
 
-            {/* Modal Body */}
-            <div className="p-6 pt-4 space-y-5">
+            <div className="p-5 sm:p-6 pt-4 space-y-5">
               {importSourceTab === 'csv' ? (
                 <>
                   <div>
@@ -995,7 +1592,6 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                     </p>
                   </div>
 
-                  {/* Drag & Drop Zone */}
                   <div
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -1009,7 +1605,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       if (file && file.name.toLowerCase().endsWith('.csv')) {
                         processCSVFile(file);
                       } else if (file) {
-                        alert('Please upload a valid .csv file.');
+                        showToastMessage('Please upload a valid .csv file.', 'error');
                       }
                     }}
                     onClick={() => fileInputRef.current?.click()}
@@ -1036,7 +1632,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                         e.stopPropagation();
                         fileInputRef.current?.click();
                       }}
-                      className="mt-4 inline-flex items-center gap-2 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-sm cursor-pointer transition-colors"
+                      className="mt-4 inline-flex items-center gap-2 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xs cursor-pointer transition-colors"
                     >
                       Choose CSV File
                     </button>
@@ -1080,7 +1676,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                     <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 p-3 text-[11px] text-emerald-900 space-y-1">
                       <div className="font-semibold text-emerald-950">Quick sharing check</div>
                       <p className="text-emerald-800 leading-relaxed">
-                        In Google Sheets, click <strong>Share</strong> and set General access to <strong>Anyone with the link (Viewer)</strong>. Specific tabs (<code className="bg-white/80 px-1 rounded">#gid=...</code>) are supported automatically.
+                        In Google Sheets, click <strong>Share</strong> and set General access to <strong>Anyone with the link (Viewer)</strong>. Specific worksheet tabs (<code className="bg-white/80 px-1 rounded">#gid=...</code>) are detected automatically.
                       </p>
                     </div>
 
@@ -1094,7 +1690,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       type="button"
                       disabled={isFetchingSheet || !googleSheetUrl.trim()}
                       onClick={() => handleGoogleSheetImport()}
-                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-semibold shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-semibold shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
                     >
                       {isFetchingSheet ? (
                         <>
@@ -1113,674 +1709,1060 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 <button
                   type="button"
                   onClick={loadSampleDataset}
-                  className="text-blue-600 hover:underline font-medium cursor-pointer"
+                  className="text-[#0b57d0] hover:underline font-medium cursor-pointer"
                 >
                   Load sample contacts (4)
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setIsCsvPromptOpen(false)}
-                  className="px-3 py-1.5 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
-                >
-                  Cancel
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCsvPromptOpen(false);
+                      setIsComposeOpen(true);
+                      setIsMaximized(true);
+                      setIsMinimized(false);
+                    }}
+                    className="px-3 py-1.5 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                  >
+                    Open Blank Composer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCsvPromptOpen(false)}
+                    className="px-3 py-1.5 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* STEP 2: GMAIL FULL-SCREEN COMPOSE & ATTACHED CSV VIEW */}
+      {/* STEP 2: FULL-SCREEN / FLOATING COMPOSE & RECIPIENT WORKSPACE */}
       {isComposeOpen && (
         <>
           {isMaximized && !isMinimized && (
-            <div className="fixed inset-0 bg-slate-950/35 backdrop-blur-[1px] z-40" />
+            <div className="fixed inset-0 bg-slate-950/40 backdrop-blur-[2px] z-40" />
           )}
           <div
-            className={`fixed z-50 bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden transition-all duration-150 ${
-              isMaximized
-                ? 'inset-3 sm:inset-5 w-auto h-auto rounded-2xl'
-                : isMinimized
-                ? 'bottom-0 right-8 w-80 h-10 rounded-t-xl overflow-hidden'
-                : 'bottom-0 right-8 w-[640px] max-w-[calc(100vw-2rem)] h-[580px] max-h-[calc(100vh-4rem)] rounded-t-xl'
+            className={`fixed z-50 bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden transition-all duration-200 ${
+              isMinimized
+                ? 'bottom-0 right-4 sm:right-8 w-72 sm:w-80 h-11 rounded-t-xl overflow-hidden'
+                : isMaximized
+                  ? 'inset-0 sm:inset-3 lg:inset-4 w-auto h-auto sm:rounded-2xl'
+                  : 'bottom-0 right-0 sm:right-6 w-full sm:w-[680px] sm:max-w-[calc(100vw-2rem)] h-[92dvh] sm:h-[600px] sm:max-h-[calc(100dvh-3rem)] rounded-t-xl'
             }`}
           >
-            {/* 1. Gmail Titlebar */}
-            <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between select-none shrink-0">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-xs text-slate-100">New Message</span>
-              <span className="text-[11px] text-slate-300">&bull; Mail Merge</span>
-              {csvFileName && (
-                <span className="hidden sm:inline-flex items-center gap-1 ml-2 bg-slate-700/80 text-slate-200 text-[11px] px-2 py-0.5 rounded-full">
-                  <span>{csvFileName}</span>
-                  <span className="text-emerald-400 font-semibold">({recipients.length})</span>
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 text-slate-300">
-              {/* Minimize */}
-              <button
-                type="button"
-                onClick={() => setIsMinimized((prev) => !prev)}
-                className="w-6 h-6 flex items-center justify-center hover:bg-slate-700/60 rounded text-sm leading-none cursor-pointer"
-                title="Minimize"
-              >
-                &minus;
-              </button>
-              {/* Fullscreen / Restore */}
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMaximized((prev) => !prev);
-                  setIsMinimized(false);
-                }}
-                className="w-6 h-6 flex items-center justify-center hover:bg-slate-700/60 rounded text-xs cursor-pointer"
-                title={isMaximized ? 'Exit Fullscreen' : 'Fullscreen'}
-              >
-                {isMaximized ? '⤡' : '⤢'}
-              </button>
-              {/* Close */}
-              <button
-                type="button"
-                onClick={() => setIsComposeOpen(false)}
-                className="w-6 h-6 flex items-center justify-center hover:bg-rose-600 hover:text-white rounded text-sm leading-none cursor-pointer"
-                title="Close"
-              >
-                &times;
-              </button>
-            </div>
-          </div>
-
-          {!isMinimized && (
-            <div className="flex-1 flex flex-col lg:flex-row overflow-hidden bg-white">
-              {/* LEFT PANEL (Full-screen formatted CSV preview) */}
-              {isMaximized && showCsvPreview && recipients.length > 0 && (
-                <div className="lg:w-[28%] xl:w-[25%] min-w-[260px] border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/60 flex flex-col max-h-[30vh] lg:max-h-none overflow-hidden">
-                  <div className="px-4 py-2.5 bg-slate-100/90 border-b border-slate-200 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-800 truncate flex items-center gap-1.5">
-                        <svg className="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                        </svg>
-                        <span className="truncate">{csvFileName || (activeSheetUrl ? 'Google Sheet' : 'Attached CSV')}</span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate">
-                        {recipients.length} valid recipient{recipients.length === 1 ? '' : 's'}
-                        {detectedColumnsInfo ? ` · Email: ${detectedColumnsInfo.emailColumn}` : ''}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {activeSheetUrl && (
-                        <button
-                          type="button"
-                          disabled={isFetchingSheet}
-                          onClick={() => handleGoogleSheetImport(activeSheetUrl)}
-                          className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded transition-colors cursor-pointer"
-                          title="Re-sync latest rows from Google Sheets"
-                        >
-                          {isFetchingSheet ? 'Syncing...' : 'Sync'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSheetImportError(null);
-                          setImportSourceTab(activeSheetUrl ? 'gsheet' : 'csv');
-                          setIsCsvPromptOpen(true);
-                        }}
-                        className="text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
-                      >
-                        Change
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowCsvPreview(false)}
-                        className="text-[11px] text-slate-500 hover:text-slate-800 px-1.5 py-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
-                        title="Hide Recipients Table"
-                      >
-                        Hide
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Formatted CSV Table */}
-                  <div className="flex-1 overflow-auto bg-white">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                        <tr>
-                          <th className="py-2 px-3 font-semibold w-10">#</th>
-                          {csvHeaders.length > 0 ? (
-                            csvHeaders.map((h) => (
-                              <th key={h} className="py-2 px-3 font-semibold whitespace-nowrap">
-                                {h}
-                              </th>
-                            ))
-                          ) : (
-                            <>
-                              <th className="py-2 px-3 font-semibold">Email</th>
-                              <th className="py-2 px-3 font-semibold">Name</th>
-                            </>
-                          )}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {recipients.map((rec, idx) => (
-                          <tr key={`${rec.email}-${idx}`} className="even:bg-slate-50/40 hover:bg-blue-50/50 transition-colors">
-                            <td className="py-2 px-3 text-slate-400 font-mono text-[11px]">{idx + 1}</td>
-                            {csvHeaders.length > 0 ? (
-                              csvHeaders.map((h, hIdx) => {
-                                const normKey = normalizeHeaderTag(h, hIdx);
-                                const legacyKey = h.toLowerCase().replace(/[^a-z0-9_]/g, '_');
-                                const val = rec.custom_fields[normKey] ?? rec.custom_fields[legacyKey] ?? '';
-                                return (
-                                  <td key={h} className="py-2 px-3 text-slate-700 whitespace-nowrap max-w-[180px] truncate" title={val}>
-                                    {val || <span className="text-slate-300">-</span>}
-                                  </td>
-                                );
-                              })
-                            ) : (
-                              <>
-                                <td className="py-2 px-3 text-slate-800 font-medium">{rec.email}</td>
-                                <td className="py-2 px-3 text-slate-600">{rec.name}</td>
-                              </>
-                            )}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {/* RIGHT PANEL (Mail Draft Composer) */}
-              <div className="flex-1 flex flex-col overflow-hidden bg-white">
-                {/* 2. Recipients / "To:" Row */}
-                <div className="px-4 py-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-white">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-slate-500 w-8 select-none">To:</span>
-
-                    {recipients.length > 0 ? (
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
-                            activeSheetUrl
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-[#e0e7ff] text-[#3730a3] border border-[#c7d2fe]'
-                          }`}
-                        >
-                          <span>{csvFileName || (activeSheetUrl ? 'Google Sheet' : 'CSV Recipients')}</span>
-                          <span className="font-bold">({recipients.length} recipients)</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRecipients([]);
-                              setCsvHeaders([]);
-                              setCsvFileName('');
-                              setActiveSheetUrl(null);
-                              setDetectedColumnsInfo(null);
-                            }}
-                            className="hover:text-rose-600 ml-1 cursor-pointer"
-                            title="Remove recipients"
-                            aria-label="Remove recipients"
-                          >
-                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                            </svg>
-                          </button>
-                        </span>
-
-                        {duplicateCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={deduplicateRecipients}
-                            className="text-[11px] text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 py-0.5 rounded transition-colors cursor-pointer"
-                            title="Click to remove repeated emails"
-                          >
-                            Remove {duplicateCount} duplicates
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSheetImportError(null);
-                            setImportSourceTab(activeSheetUrl ? 'gsheet' : 'csv');
-                            setIsCsvPromptOpen(true);
-                          }}
-                          className="text-xs text-blue-600 hover:underline cursor-pointer"
-                        >
-                          Change Source
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md text-xs font-medium border border-slate-200 transition-colors cursor-pointer"
-                        >
-                          <svg className="w-3.5 h-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
-                          </svg>
-                          <span>Upload CSV</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSheetImportError(null);
-                            setImportSourceTab('gsheet');
-                            setIsCsvPromptOpen(true);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-md text-xs font-medium border border-emerald-200 transition-colors cursor-pointer"
-                        >
-                          <span>Google Sheet Link</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={loadSampleDataset}
-                          className="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer"
-                        >
-                          Load sample contacts (4)
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {!showCc && (
-                      <button
-                        type="button"
-                        onClick={() => setShowCc(true)}
-                        className="text-xs font-medium text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
-                      >
-                        Cc
-                      </button>
-                    )}
-                    {!showBcc && (
-                      <button
-                        type="button"
-                        onClick={() => setShowBcc(true)}
-                        className="text-xs font-medium text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
-                      >
-                        Bcc
-                      </button>
-                    )}
-                    {isMaximized && !showCsvPreview && recipients.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowCsvPreview(true)}
-                        className="text-xs font-medium text-blue-600 hover:text-blue-800 hover:bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200 transition-colors cursor-pointer"
-                      >
-                        Show CSV Table ({recipients.length})
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Optional Cc Row */}
-                {showCc && (
-                  <div className="px-4 py-2 border-b border-slate-200 flex items-center gap-2 bg-white">
-                    <span className="text-xs font-semibold text-slate-500 w-10 select-none shrink-0">Cc:</span>
-                    <input
-                      type="text"
-                      value={ccEmails}
-                      onChange={(e) => setCcEmails(e.target.value)}
-                      placeholder="Comma-separated emails (e.g. lead@ecell.in, team@ecell.in)"
-                      className="w-full text-xs text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCcEmails('');
-                        setShowCc(false);
-                      }}
-                      className="text-slate-400 hover:text-slate-700 text-sm leading-none cursor-pointer"
-                      title="Remove Cc"
-                    >
-                      &times;
-                    </button>
-                  </div>
+            {/* 1. Titlebar */}
+            <div className="bg-slate-900 text-white px-3.5 sm:px-4 py-2.5 flex items-center justify-between select-none shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-semibold text-xs text-slate-100">Mail Merge Composer</span>
+                {csvFileName && (
+                  <span className="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 text-slate-200 text-[11px] px-2.5 py-0.5 rounded-full truncate max-w-[180px] sm:max-w-[260px]">
+                    <span className="truncate">{csvFileName}</span>
+                    <span className="text-emerald-400 font-semibold shrink-0">
+                      ({recipients.length})
+                    </span>
+                  </span>
                 )}
-
-                {/* Optional Bcc Row */}
-                {showBcc && (
-                  <div className="px-4 py-2 border-b border-slate-200 flex items-center gap-2 bg-white">
-                    <span className="text-xs font-semibold text-slate-500 w-10 select-none shrink-0">Bcc:</span>
-                    <input
-                      type="text"
-                      value={bccEmails}
-                      onChange={(e) => setBccEmails(e.target.value)}
-                      placeholder="Comma-separated hidden BCC emails"
-                      className="w-full text-xs text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBccEmails('');
-                        setShowBcc(false);
-                      }}
-                      className="text-slate-400 hover:text-slate-700 text-sm leading-none cursor-pointer"
-                      title="Remove Bcc"
-                    >
-                      &times;
-                    </button>
-                  </div>
-                )}
-
-              {/* 3. Merge Fields Row */}
-              {recipients.length > 0 && (
-                <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex items-center gap-1.5 flex-wrap text-xs">
-                  <span className="text-[11px] font-semibold text-slate-500 mr-1">Insert Variable:</span>
-                  {availableTags.map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => insertToken(tag)}
-                      className="px-2.5 py-0.5 text-[11px] font-mono font-medium rounded-full bg-white text-indigo-700 border border-indigo-200/80 hover:bg-indigo-50 hover:border-indigo-300 transition-all active:scale-95 cursor-pointer"
-                    >
-                      +&#123;&#123;&nbsp;{tag}&nbsp;&#125;&#125;
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* 4. Subject Line */}
-              <div className="px-4 py-2.5 border-b border-slate-200 flex items-center gap-2 bg-white">
-                <span className="text-xs font-semibold text-slate-500 w-14 select-none shrink-0">Subject:</span>
-                <input
-                  ref={subjectInputRef}
-                  type="text"
-                  value={subject}
-                  onFocus={() => setActiveField('subject')}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Enter email subject..."
-                  className="w-full text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
-                />
               </div>
 
-              {/* 5. Message Body Canvas (Clean Visual Gmail Editor) */}
-              <div className="flex-1 min-h-0 flex flex-col bg-white p-1">
-                <GmailComposer
-                  value={body}
-                  onChange={setBody}
-                  format="html"
-                  placeholder="Write your email message here..."
-                  onFocus={() => setActiveField('body')}
-                  insertRef={insertTokenRef}
-                />
-              </div>
-
-              {/* Attached Files Strip */}
-              {attachments.length > 0 && (
-                <div className="bg-slate-50 border-t border-slate-200 px-4 py-2 flex flex-wrap items-center gap-2">
-                  {attachments.map((att, idx) => (
-                    <span
-                      key={`${att.filename}-${idx}`}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-slate-200 text-xs text-slate-700 shadow-2xs"
-                    >
-                      <svg className="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
-                      </svg>
-                      <span className="max-w-[180px] truncate font-medium">{att.filename}</span>
-                      <span className="text-[10px] text-slate-400">
-                        ({att.size < 1024 * 1024
-                          ? `${Math.max(1, Math.round(att.size / 1024))} KB`
-                          : `${(att.size / (1024 * 1024)).toFixed(1)} MB`})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-slate-400 hover:text-rose-600 ml-0.5 cursor-pointer"
-                        title="Remove attachment"
-                      >
-                        &times;
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {/* 6. Safe Delivery Schedule Estimate Banner */}
-              {recipients.length > 0 && scheduleEstimate && (
-                <div className="bg-emerald-50/80 border-t border-emerald-200 px-4 py-2 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
-                    <span>
-                      <strong className="font-semibold">Safe Delivery Plan:</strong>{' '}
-                      {scheduleEstimate.queued_count > 0 ? (
-                        <>
-                          {scheduleEstimate.immediate_count > 0
-                            ? `${scheduleEstimate.immediate_count} sent now, `
-                            : ''}
-                          <strong>{scheduleEstimate.queued_count}</strong> scheduled in office hours (
-                          {scheduleEstimate.office_hours_label}, max {scheduleEstimate.daily_cap}/day)
-                        </>
-                      ) : (
-                        <>All {scheduleEstimate.immediate_count} emails send now (5–12s delays)</>
-                      )}
-                    </span>
-                  </div>
-                  <div className="font-medium text-emerald-800">
-                    Est. time: {scheduleEstimate.estimated_duration_label}
-                    {scheduleEstimate.estimated_completion_label && scheduleEstimate.queued_count > 0
-                      ? ` • Finishes ${scheduleEstimate.estimated_completion_label}`
-                      : ''}
-                  </div>
-                </div>
-              )}
-
-              {/* 7. Gmail Bottom Bar */}
-              <div className="bg-white border-t border-slate-200 px-4 py-3 flex items-center justify-between select-none">
-                <div className="flex items-center gap-3">
-                  {/* Send & Schedule Split Button */}
-                  <div className="relative inline-flex rounded-full shadow-xs" ref={sendMenuRef}>
-                    <button
-                      type="button"
-                      disabled={isSending}
-                      onClick={handleSend}
-                      className="bg-[#0b57d0] hover:bg-[#0842a0] disabled:bg-slate-300 text-white px-5 py-2 rounded-l-full font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {isSending ? (
-                        <>
-                          <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-                          <span>Sending...</span>
-                        </>
-                      ) : (
-                        <span>Send Mail Merge ({recipients.length})</span>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowSendMenu((prev) => !prev)}
-                      className="bg-[#0b57d0] hover:bg-[#0842a0] text-white px-2.5 py-2 rounded-r-full border-l border-blue-400 text-xs transition-colors cursor-pointer"
-                      title="More send options"
-                    >
-                      &#9662;
-                    </button>
-
-                    {showSendMenu && (
-                      <div className="absolute bottom-10 left-0 w-52 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-50 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowSendMenu(false);
-                            setShowScheduleModal(true);
-                          }}
-                          className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 font-medium cursor-pointer"
-                        >
-                          <svg className="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-                          </svg>
-                          <span>Schedule send</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowSendMenu(false);
-                            setShowTestModal(true);
-                          }}
-                          className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 font-medium cursor-pointer"
-                        >
-                          <svg className="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
-                          </svg>
-                          <span>Send test email</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Tracking Badge */}
-                  <div className="flex items-center gap-1 text-[11px] text-slate-500 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                    <span>Delivery Tracking Active</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {/* Attach File Button */}
-                  <input
-                    ref={attachmentInputRef}
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => handleAttachmentFiles(e.target.files)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => attachmentInputRef.current?.click()}
-                    title="Attach files (PDF, images, docs up to 15 MB total)"
-                    className={`p-1.5 rounded transition-colors cursor-pointer flex items-center gap-1 ${
-                      attachments.length > 0
-                        ? 'text-[#0b57d0] bg-blue-50 hover:bg-blue-100'
-                        : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
-                    }`}
-                  >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
-                    </svg>
-                    {attachments.length > 0 && (
-                      <span className="text-[11px] font-semibold">{attachments.length}</span>
-                    )}
-                  </button>
-
-                  {/* Gmail Signature Pen Button & Menu */}
-                  <div className="relative" ref={signatureMenuRef}>
-                    <button
-                      type="button"
-                      onClick={() => setShowSignatureMenu((prev) => !prev)}
-                      className={`p-1.5 rounded transition-colors cursor-pointer ${
-                        activeSignatureId
-                          ? 'text-[#0b57d0] bg-blue-50 hover:bg-blue-100'
-                          : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
-                      }`}
-                      title="Insert signature"
-                    >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
-                      </svg>
-                    </button>
-
-                    {showSignatureMenu && (
-                      <div className="absolute bottom-9 right-0 w-56 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-50 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => applySignature(null)}
-                          className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center justify-between cursor-pointer"
-                        >
-                          <span>No signature</span>
-                          {!activeSignatureId && <span className="text-[#0b57d0] font-bold">&#10003;</span>}
-                        </button>
-
-                        {signatures.map((sig) => (
-                          <div key={sig.id} className="flex items-center justify-between hover:bg-slate-50 pr-2">
-                            <button
-                              type="button"
-                              onClick={() => applySignature(sig.id)}
-                              className="flex-1 px-3.5 py-2 text-left text-slate-700 flex items-center gap-2 truncate cursor-pointer"
-                            >
-                              {activeSignatureId === sig.id && (
-                                <span className="text-[#0b57d0] font-bold shrink-0">&#10003;</span>
-                              )}
-                              <span className="truncate font-medium">{sig.name}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openSignatureManager(sig);
-                              }}
-                              className="text-[11px] text-slate-400 hover:text-slate-700 px-1.5 py-0.5 rounded cursor-pointer"
-                              title="Edit signature"
-                            >
-                              Edit
-                            </button>
-                          </div>
-                        ))}
-
-                        <div className="my-1 border-t border-slate-100" />
-                        <button
-                          type="button"
-                          onClick={() => openSignatureManager()}
-                          className="w-full px-3.5 py-2 text-left text-[#0b57d0] hover:bg-blue-50/60 font-medium cursor-pointer"
-                        >
-                          + Manage signatures...
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowTestModal(true)}
-                    className="text-xs text-slate-600 hover:text-slate-900 underline font-medium cursor-pointer"
-                  >
-                    Send Test
-                  </button>
-
-                  {/* Trash / Discard Draft */}
+              <div className="flex items-center gap-1 text-slate-300 shrink-0">
+                {!isMinimized && isMaximized && (
                   <button
                     type="button"
                     onClick={() => {
-                      if (window.confirm('Discard this draft?')) {
-                        setSubject('');
-                        setBody('');
-                        setRecipients([]);
-                        setCsvHeaders([]);
-                        setCsvFileName('');
-                        setIsComposeOpen(false);
-                      }
+                      const next = !showDesktopPreview;
+                      setShowDesktopPreview(next);
+                      if (next) runDeliverabilityAudit();
                     }}
-                    className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded transition-colors"
-                    title="Discard draft"
+                    className={`hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium mr-1 transition-colors cursor-pointer ${
+                      showDesktopPreview
+                        ? 'bg-[#0b57d0] text-white'
+                        : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                    }`}
                   >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                    </svg>
+                    <span>Preview &amp; Check</span>
                   </button>
-                </div>
-              </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsMinimized((prev) => !prev)}
+                  className="w-7 h-7 flex items-center justify-center hover:bg-slate-700/70 rounded-md cursor-pointer"
+                  title={isMinimized ? 'Restore' : 'Minimize'}
+                  aria-label="Minimize"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 12h-15" />
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMaximized((prev) => !prev);
+                    setIsMinimized(false);
+                  }}
+                  className="hidden sm:flex w-7 h-7 items-center justify-center hover:bg-slate-700/70 rounded-md cursor-pointer"
+                  title={isMaximized ? 'Compact Window' : 'Fullscreen'}
+                  aria-label="Toggle Fullscreen"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d={
+                        isMaximized
+                          ? 'M9 9V4.5M9 9H4.5M9 9L3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5l5.25 5.25'
+                          : 'M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15'
+                      }
+                    />
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsComposeOpen(false)}
+                  className="w-7 h-7 flex items-center justify-center hover:bg-rose-600 hover:text-white rounded-md cursor-pointer"
+                  title="Close (draft saved automatically)"
+                  aria-label="Close composer"
+                >
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
               </div>
             </div>
-          )}
+
+            {!isMinimized && (
+              <>
+                {/* Mobile & Tablet Segmented Switcher (< lg) */}
+                <div className="lg:hidden bg-slate-100 border-b border-slate-200 px-3 py-1.5 flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobileComposeTab('compose')}
+                    className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      mobileComposeTab === 'compose'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Draft Editor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileComposeTab('recipients')}
+                    className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      mobileComposeTab === 'recipients'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Recipients ({recipients.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileComposeTab('preview');
+                      runDeliverabilityAudit();
+                    }}
+                    className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      mobileComposeTab === 'preview'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Preview &amp; Check
+                  </button>
+                </div>
+
+                <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-white">
+                  {/* LEFT PANEL: Formatted Recipients Table */}
+                  {((isMaximized && showCsvPreview && recipients.length > 0) ||
+                    mobileComposeTab === 'recipients') && (
+                    <div
+                      className={`${
+                        mobileComposeTab === 'recipients' ? 'flex flex-1' : 'hidden lg:flex'
+                      } lg:w-[27%] xl:w-[25%] lg:min-w-[260px] lg:flex-initial border-r border-slate-200 bg-slate-50/60 flex-col min-h-0 overflow-hidden`}
+                    >
+                      <div className="px-3.5 py-2.5 bg-slate-100/90 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-800 truncate flex items-center gap-1.5">
+                            <svg
+                              className="w-3.5 h-3.5 text-emerald-600 shrink-0"
+                              fill="none"
+                              viewBox="0 0 24 24"
+                              stroke="currentColor"
+                              strokeWidth={2}
+                            >
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+                              />
+                            </svg>
+                            <span className="truncate">
+                              {csvFileName || (activeSheetUrl ? 'Google Sheet' : 'Recipients')}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {recipients.length} contact{recipients.length === 1 ? '' : 's'}
+                            {detectedColumnsInfo
+                              ? ` / Email: ${detectedColumnsInfo.emailColumn}`
+                              : ''}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {activeSheetUrl && (
+                            <button
+                              type="button"
+                              disabled={isFetchingSheet}
+                              onClick={() => handleGoogleSheetImport(activeSheetUrl)}
+                              className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded transition-colors cursor-pointer"
+                              title="Re-sync latest rows from Google Sheets"
+                            >
+                              {isFetchingSheet ? 'Syncing...' : 'Sync'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSheetImportError(null);
+                              setImportSourceTab(activeSheetUrl ? 'gsheet' : 'csv');
+                              setIsCsvPromptOpen(true);
+                            }}
+                            className="text-[11px] font-medium text-[#0b57d0] hover:underline cursor-pointer"
+                          >
+                            Change
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowCsvPreview(false)}
+                            className="hidden lg:inline-block text-[11px] text-slate-500 hover:text-slate-800 px-1.5 py-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                            title="Hide Recipients Table"
+                          >
+                            Hide
+                          </button>
+                        </div>
+                      </div>
+
+                      {recipients.length === 0 ? (
+                        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3">
+                          <p className="text-xs text-slate-500">
+                            No recipients loaded yet. Upload a CSV or import a Google Sheet link.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setIsCsvPromptOpen(true)}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#0b57d0] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Import Recipients
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex-1 overflow-auto bg-white">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 z-10">
+                              <tr>
+                                <th className="py-2 px-3 font-semibold w-9">#</th>
+                                {csvHeaders.length > 0 ? (
+                                  csvHeaders.map((h) => (
+                                    <th
+                                      key={h}
+                                      className="py-2 px-3 font-semibold whitespace-nowrap"
+                                    >
+                                      {h}
+                                    </th>
+                                  ))
+                                ) : (
+                                  <>
+                                    <th className="py-2 px-3 font-semibold">Email</th>
+                                    <th className="py-2 px-3 font-semibold">Name</th>
+                                  </>
+                                )}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {recipients.map((rec, idx) => (
+                                <tr
+                                  key={`${rec.email}-${idx}`}
+                                  onClick={() => setPreviewIdx(idx)}
+                                  className={`cursor-pointer transition-colors ${
+                                    idx === safePreviewIdx
+                                      ? 'bg-blue-50/70'
+                                      : 'even:bg-slate-50/40 hover:bg-blue-50/40'
+                                  }`}
+                                >
+                                  <td className="py-2 px-3 text-slate-400 font-mono text-[11px]">
+                                    {idx + 1}
+                                  </td>
+                                  {csvHeaders.length > 0 ? (
+                                    csvHeaders.map((h, hIdx) => {
+                                      const normKey = normalizeHeaderTag(h, hIdx);
+                                      const legacyKey = h
+                                        .toLowerCase()
+                                        .replace(/[^a-z0-9_]/g, '_');
+                                      const val =
+                                        rec.custom_fields[normKey] ??
+                                        rec.custom_fields[legacyKey] ??
+                                        '';
+                                      return (
+                                        <td
+                                          key={h}
+                                          className="py-2 px-3 text-slate-700 whitespace-nowrap max-w-[180px] truncate"
+                                          title={val}
+                                        >
+                                          {val || <span className="text-slate-300">-</span>}
+                                        </td>
+                                      );
+                                    })
+                                  ) : (
+                                    <>
+                                      <td className="py-2 px-3 text-slate-800 font-medium">
+                                        {rec.email}
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-600">{rec.name}</td>
+                                    </>
+                                  )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* CENTER PANEL: Mail Draft Composer */}
+                  <div
+                    className={`${
+                      mobileComposeTab === 'compose' ? 'flex' : 'hidden lg:flex'
+                    } flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-white`}
+                  >
+                    {/* Recipients "To:" Row */}
+                    <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-white shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-slate-500 w-7 select-none">
+                          To
+                        </span>
+
+                        {recipients.length > 0 ? (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                                activeSheetUrl
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-blue-50 text-[#0b57d0] border-blue-200'
+                              }`}
+                            >
+                              <span className="truncate max-w-[180px]">
+                                {csvFileName ||
+                                  (activeSheetUrl ? 'Google Sheet' : 'CSV Recipients')}
+                              </span>
+                              <span className="font-bold">({recipients.length})</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRecipients([]);
+                                  setCsvHeaders([]);
+                                  setCsvFileName('');
+                                  setActiveSheetUrl(null);
+                                  setDetectedColumnsInfo(null);
+                                }}
+                                className="hover:text-rose-600 ml-0.5 cursor-pointer"
+                                title="Remove recipients"
+                                aria-label="Remove recipients"
+                              >
+                                <svg
+                                  className="w-3.5 h-3.5"
+                                  fill="none"
+                                  viewBox="0 0 24 24"
+                                  stroke="currentColor"
+                                  strokeWidth={2}
+                                >
+                                  <path
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    d="M6 18L18 6M6 6l12 12"
+                                  />
+                                </svg>
+                              </button>
+                            </span>
+
+                            {duplicateCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={deduplicateRecipients}
+                                className="text-[11px] text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                              >
+                                Deduplicate ({duplicateCount})
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSheetImportError(null);
+                                setImportSourceTab(activeSheetUrl ? 'gsheet' : 'csv');
+                                setIsCsvPromptOpen(true);
+                              }}
+                              className="text-xs text-[#0b57d0] hover:underline cursor-pointer"
+                            >
+                              Change Source
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium border border-slate-200 transition-colors cursor-pointer"
+                            >
+                              <span>Upload CSV</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSheetImportError(null);
+                                setImportSourceTab('gsheet');
+                                setIsCsvPromptOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg text-xs font-medium border border-emerald-200 transition-colors cursor-pointer"
+                            >
+                              <span>Google Sheet Link</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={loadSampleDataset}
+                              className="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                            >
+                              Sample (4)
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        {!showCc && (
+                          <button
+                            type="button"
+                            onClick={() => setShowCc(true)}
+                            className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                          >
+                            Cc
+                          </button>
+                        )}
+                        {!showBcc && (
+                          <button
+                            type="button"
+                            onClick={() => setShowBcc(true)}
+                            className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                          >
+                            Bcc
+                          </button>
+                        )}
+                        {isMaximized && !showCsvPreview && recipients.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowCsvPreview(true)}
+                            className="hidden lg:inline-flex text-xs font-medium text-[#0b57d0] hover:bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200 transition-colors cursor-pointer"
+                          >
+                            Show Sheet ({recipients.length})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Optional Cc Row */}
+                    {showCc && (
+                      <div className="px-3.5 sm:px-4 py-1.5 border-b border-slate-200 flex items-center gap-2 bg-white shrink-0">
+                        <span className="text-xs font-semibold text-slate-500 w-9 select-none shrink-0">
+                          Cc
+                        </span>
+                        <input
+                          type="text"
+                          value={ccEmails}
+                          onChange={(e) => setCcEmails(e.target.value)}
+                          placeholder="Comma-separated Cc emails"
+                          className="w-full text-xs text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCcEmails('');
+                            setShowCc(false);
+                          }}
+                          className="text-slate-400 hover:text-slate-700 p-0.5 rounded cursor-pointer"
+                          aria-label="Remove Cc"
+                        >
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Optional Bcc Row */}
+                    {showBcc && (
+                      <div className="px-3.5 sm:px-4 py-1.5 border-b border-slate-200 flex items-center gap-2 bg-white shrink-0">
+                        <span className="text-xs font-semibold text-slate-500 w-9 select-none shrink-0">
+                          Bcc
+                        </span>
+                        <input
+                          type="text"
+                          value={bccEmails}
+                          onChange={(e) => setBccEmails(e.target.value)}
+                          placeholder="Comma-separated hidden Bcc emails"
+                          className="w-full text-xs text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBccEmails('');
+                            setShowBcc(false);
+                          }}
+                          className="text-slate-400 hover:text-slate-700 p-0.5 rounded cursor-pointer"
+                          aria-label="Remove Bcc"
+                        >
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Merge Fields Strip */}
+                    {recipients.length > 0 && (
+                      <div className="px-3.5 sm:px-4 py-1.5 bg-slate-50/80 border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto shrink-0">
+                        <span className="text-[11px] font-semibold text-slate-500 mr-1 shrink-0">
+                          Merge Tags
+                        </span>
+                        {availableTags.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => insertToken(tag)}
+                            className="px-2.5 py-0.5 text-[11px] font-mono font-medium rounded-md bg-white text-[#0b57d0] border border-blue-200/90 hover:bg-blue-50 hover:border-blue-300 transition-all active:scale-95 cursor-pointer shrink-0"
+                          >
+                            {`{{ ${tag} }}`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Subject Line */}
+                    <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 flex items-center gap-2 bg-white shrink-0">
+                      <span className="text-xs font-semibold text-slate-500 w-14 select-none shrink-0">
+                        Subject
+                      </span>
+                      <input
+                        ref={subjectInputRef}
+                        type="text"
+                        value={subject}
+                        onFocus={() => setActiveField('subject')}
+                        onChange={(e) => setSubject(e.target.value)}
+                        placeholder="Enter personalized subject line..."
+                        className="w-full text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
+                      />
+                    </div>
+
+                    {/* Message Body Canvas */}
+                    <div className="flex-1 min-h-0 flex flex-col bg-white">
+                      <GmailComposer
+                        value={body}
+                        onChange={setBody}
+                        format="html"
+                        placeholder="Write your email message here..."
+                        onFocus={() => setActiveField('body')}
+                        insertRef={insertTokenRef}
+                      />
+                    </div>
+
+                    {/* Attached Files Strip */}
+                    {attachments.length > 0 && (
+                      <div className="bg-slate-50 border-t border-slate-200 px-3.5 py-2 flex flex-wrap items-center gap-2 shrink-0">
+                        {attachments.map((att, idx) => (
+                          <span
+                            key={`${att.filename}-${idx}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-slate-200 text-xs text-slate-700 shadow-2xs"
+                          >
+                            <svg
+                              className="w-3.5 h-3.5 text-slate-500 shrink-0"
+                              fill="none"
+                              viewBox="0 0 24 24"
+                              stroke="currentColor"
+                              strokeWidth={1.75}
+                            >
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13"
+                              />
+                            </svg>
+                            <span className="max-w-[160px] truncate font-medium">
+                              {att.filename}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {att.size < 1024 * 1024
+                                ? `${Math.max(1, Math.round(att.size / 1024))} KB`
+                                : `${(att.size / (1024 * 1024)).toFixed(1)} MB`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="text-slate-400 hover:text-rose-600 ml-0.5 cursor-pointer"
+                              aria-label="Remove attachment"
+                            >
+                              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Safe Delivery Schedule Estimate Banner */}
+                    {recipients.length > 0 && scheduleEstimate && (
+                      <div className="bg-emerald-50/80 border-t border-emerald-200 px-3.5 sm:px-4 py-1.5 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-block w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+                          <span>
+                            <strong className="font-semibold">Safe Delivery Plan:</strong>{' '}
+                            {scheduleEstimate.queued_count > 0 ? (
+                              <>
+                                {scheduleEstimate.immediate_count > 0
+                                  ? `${scheduleEstimate.immediate_count} now, `
+                                  : ''}
+                                <strong>{scheduleEstimate.queued_count}</strong> in office hours (
+                                {scheduleEstimate.office_hours_label}, max{' '}
+                                {scheduleEstimate.daily_cap}/day)
+                              </>
+                            ) : (
+                              <>
+                                All {scheduleEstimate.immediate_count} send now (5-12s human pacing)
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <div className="font-medium text-emerald-800">
+                          {scheduleEstimate.estimated_duration_label}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* RIGHT PANEL: Live Personalized Preview & Spam/MX Deliverability Check */}
+                  {(showDesktopPreview || mobileComposeTab === 'preview') && (
+                    <div
+                      className={`${
+                        mobileComposeTab === 'preview' ? 'flex flex-1' : 'hidden lg:flex'
+                      } lg:w-[32%] xl:w-[30%] lg:min-w-[300px] lg:flex-initial border-l border-slate-200 bg-slate-50/70 flex-col min-h-0 overflow-y-auto p-3.5 space-y-3.5`}
+                    >
+                      {/* Personalized Row Preview */}
+                      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                        <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900">
+                            Personalized Preview
+                          </span>
+                          {recipients.length > 0 && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={safePreviewIdx <= 0}
+                                onClick={() => setPreviewIdx((i) => Math.max(0, i - 1))}
+                                className="px-2 py-0.5 text-[11px] border border-slate-200 rounded bg-white disabled:opacity-40 cursor-pointer"
+                              >
+                                Prev
+                              </button>
+                              <span className="text-[11px] text-slate-500 tabular-nums px-1">
+                                {safePreviewIdx + 1} / {recipients.length}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={safePreviewIdx >= recipients.length - 1}
+                                onClick={() =>
+                                  setPreviewIdx((i) => Math.min(recipients.length - 1, i + 1))
+                                }
+                                className="px-2 py-0.5 text-[11px] border border-slate-200 rounded bg-white disabled:opacity-40 cursor-pointer"
+                              >
+                                Next
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="p-3.5 space-y-2.5 text-xs">
+                          <div className="text-[11px] text-slate-500 truncate">
+                            Recipient:{' '}
+                            <span className="font-medium text-slate-800">
+                              {activePreviewRecipient
+                                ? `${activePreviewRecipient.name} <${activePreviewRecipient.email}>`
+                                : 'Sample Contact'}
+                            </span>
+                          </div>
+
+                          {livePreview?.missing_variables &&
+                            livePreview.missing_variables.length > 0 && (
+                              <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                                Empty variable(s) for this row:{' '}
+                                <span className="font-mono font-semibold">
+                                  {livePreview.missing_variables.join(', ')}
+                                </span>
+                              </div>
+                            )}
+
+                          {livePreview?.error && (
+                            <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
+                              Template syntax error: {livePreview.error}
+                            </div>
+                          )}
+
+                          <div className="border-t border-slate-100 pt-2">
+                            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                              Rendered Subject
+                            </div>
+                            <div className="text-xs font-semibold text-slate-900 mt-0.5">
+                              {isPreviewLoading
+                                ? 'Rendering...'
+                                : livePreview?.subject || '(Empty subject)'}
+                            </div>
+                          </div>
+
+                          <div className="border-t border-slate-100 pt-2">
+                            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1">
+                              Rendered Message
+                            </div>
+                            <div
+                              className="prose prose-sm max-w-none text-xs text-slate-800 bg-slate-50/60 border border-slate-100 rounded-lg p-3 max-h-60 overflow-y-auto"
+                              dangerouslySetInnerHTML={{
+                                __html: livePreview?.body || body,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Deliverability, Spam Score & MX Verification */}
+                      <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-semibold text-slate-900">
+                              Deliverability &amp; Spam Guard
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Pre-flight copy &amp; MX domain check
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isRunningCheck}
+                            onClick={runDeliverabilityAudit}
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            {isRunningCheck ? 'Checking...' : 'Run Check'}
+                          </button>
+                        </div>
+
+                        {spamResult && (
+                          <div className="space-y-2 pt-1 border-t border-slate-100">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-slate-600 font-medium">Spam Risk Score</span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold capitalize ${
+                                  spamResult.risk_level === 'low'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : spamResult.risk_level === 'medium'
+                                      ? 'bg-amber-50 text-amber-800'
+                                      : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {spamResult.risk_level} ({spamResult.spam_score}/100)
+                              </span>
+                            </div>
+
+                            {spamResult.warnings.length > 0 ? (
+                              <ul className="space-y-1 text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200/80 rounded-lg p-2.5">
+                                {spamResult.warnings.map((w, i) => (
+                                  <li key={i}>{w}</li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <div className="text-[11px] text-emerald-700 bg-emerald-50/70 border border-emerald-200/80 rounded-lg p-2">
+                                Clean copy: no spam trigger phrases detected.
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {verifyResult && (
+                          <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
+                            <div className="grid grid-cols-3 gap-1.5 text-center">
+                              <div className="p-2 rounded-lg bg-emerald-50/70">
+                                <div className="font-bold text-emerald-800">
+                                  {verifyResult.deliverable_count}
+                                </div>
+                                <div className="text-[10px] text-emerald-700">Valid MX</div>
+                              </div>
+                              <div className="p-2 rounded-lg bg-amber-50/70">
+                                <div className="font-bold text-amber-800">
+                                  {verifyResult.typo_count}
+                                </div>
+                                <div className="text-[10px] text-amber-700">Typos</div>
+                              </div>
+                              <div className="p-2 rounded-lg bg-rose-50/70">
+                                <div className="font-bold text-rose-800">
+                                  {verifyResult.undeliverable_count}
+                                </div>
+                                <div className="text-[10px] text-rose-700">Invalid</div>
+                              </div>
+                            </div>
+
+                            {verifyResult.typo_count > 0 && (
+                              <button
+                                type="button"
+                                onClick={applyTypoSuggestions}
+                                className="w-full py-1.5 px-3 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-semibold transition-colors cursor-pointer"
+                              >
+                                Auto-Fix {verifyResult.typo_count} Domain Typo(s)
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Persistent Compose Bottom Action Bar */}
+                <div className="bg-white border-t border-slate-200 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 select-none shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="relative inline-flex rounded-full shadow-xs" ref={sendMenuRef}>
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={handleSend}
+                        className="bg-[#0b57d0] hover:bg-[#0842a0] disabled:bg-slate-300 text-white px-4 sm:px-5 py-2 rounded-l-full font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {isSending ? (
+                          <>
+                            <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Sending...</span>
+                          </>
+                        ) : (
+                          <span>Send ({recipients.length})</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowSendMenu((prev) => !prev)}
+                        className="bg-[#0b57d0] hover:bg-[#0842a0] text-white px-2.5 py-2 rounded-r-full border-l border-blue-400/60 transition-colors cursor-pointer flex items-center"
+                        title="More send options"
+                        aria-label="More send options"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+                        </svg>
+                      </button>
+
+                      {showSendMenu && (
+                        <div className="absolute bottom-11 left-0 w-52 bg-white rounded-xl shadow-elevated border border-slate-200 py-1.5 z-50 text-xs animate-scale-in">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowSendMenu(false);
+                              setShowScheduleModal(true);
+                            }}
+                            className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 font-medium cursor-pointer"
+                          >
+                            <svg className="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            <span>Schedule send</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowSendMenu(false);
+                              setShowTestModal(true);
+                            }}
+                            className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 font-medium cursor-pointer"
+                          >
+                            <svg className="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
+                            </svg>
+                            <span>Send test email</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="hidden md:flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      <span>Open &amp; Reply Tracking</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 sm:gap-2">
+                    <input
+                      ref={attachmentInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => handleAttachmentFiles(e.target.files)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => attachmentInputRef.current?.click()}
+                      title="Attach files (up to 15 MB total)"
+                      className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 ${
+                        attachments.length > 0
+                          ? 'text-[#0b57d0] bg-blue-50 hover:bg-blue-100'
+                          : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
+                      }`}
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+                      </svg>
+                      {attachments.length > 0 && (
+                        <span className="text-[11px] font-semibold">{attachments.length}</span>
+                      )}
+                    </button>
+
+                    {/* Signature Picker */}
+                    <div className="relative" ref={signatureMenuRef}>
+                      <button
+                        type="button"
+                        onClick={() => setShowSignatureMenu((prev) => !prev)}
+                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                          activeSignatureId
+                            ? 'text-[#0b57d0] bg-blue-50 hover:bg-blue-100'
+                            : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
+                        }`}
+                        title="Insert signature"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
+                        </svg>
+                      </button>
+
+                      {showSignatureMenu && (
+                        <div className="absolute bottom-10 right-0 w-56 bg-white rounded-xl shadow-elevated border border-slate-200 py-1.5 z-50 text-xs animate-scale-in">
+                          <button
+                            type="button"
+                            onClick={() => applySignature(null)}
+                            className="w-full px-3.5 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center justify-between cursor-pointer"
+                          >
+                            <span>No signature</span>
+                            {!activeSignatureId && (
+                              <span className="w-2 h-2 rounded-full bg-[#0b57d0]" />
+                            )}
+                          </button>
+
+                          {signatures.map((sig) => (
+                            <div
+                              key={sig.id}
+                              className="flex items-center justify-between hover:bg-slate-50 pr-2"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => applySignature(sig.id)}
+                                className="flex-1 px-3.5 py-2 text-left text-slate-700 flex items-center gap-2 truncate cursor-pointer"
+                              >
+                                {activeSignatureId === sig.id && (
+                                  <span className="w-2 h-2 rounded-full bg-[#0b57d0] shrink-0" />
+                                )}
+                                <span className="truncate font-medium">{sig.name}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openSignatureManager(sig);
+                                }}
+                                className="text-[11px] text-slate-400 hover:text-slate-700 px-1.5 py-0.5 rounded cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                            </div>
+                          ))}
+
+                          <div className="my-1 border-t border-slate-100" />
+                          <button
+                            type="button"
+                            onClick={() => openSignatureManager()}
+                            className="w-full px-3.5 py-2 text-left text-[#0b57d0] hover:bg-blue-50/60 font-semibold cursor-pointer"
+                          >
+                            Manage signatures
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowTestModal(true)}
+                      className="hidden sm:inline-block px-2.5 py-1 rounded-md text-xs text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium cursor-pointer"
+                    >
+                      Send Test
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (window.confirm('Discard this draft?')) {
+                          setSubject('');
+                          setBody('<p>Hello,</p><p><br/></p>');
+                          setRecipients([]);
+                          setCsvHeaders([]);
+                          setCsvFileName('');
+                          setActiveSheetUrl(null);
+                          clearSavedLocalDraft();
+                          setIsComposeOpen(false);
+                        }
+                      }}
+                      className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                      title="Discard draft"
+                      aria-label="Discard draft"
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth={1.85}
+                          d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </>
       )}
 
-      {/* Schedule Send Modal (Gmail Style) */}
+      {/* Schedule Send Modal */}
       {showScheduleModal && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full overflow-hidden border border-slate-200">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-sm w-full overflow-hidden border border-slate-200 animate-scale-in">
             <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
               <h3 className="text-sm font-semibold">Schedule send</h3>
               <button
                 type="button"
                 onClick={() => setShowScheduleModal(false)}
-                className="text-slate-300 hover:text-white text-lg leading-none cursor-pointer"
+                className="text-slate-300 hover:text-white p-1 rounded-md hover:bg-white/10 cursor-pointer"
+                aria-label="Close"
               >
-                &times;
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
               </button>
             </div>
 
@@ -1794,7 +2776,11 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   onClick={() => {
                     const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
                     d.setHours(9, 0, 0, 0);
-                    setScheduleDateTime(new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                    setScheduleDateTime(
+                      new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+                        .toISOString()
+                        .slice(0, 16),
+                    );
                   }}
                   className="w-full px-3 py-2 text-left text-xs rounded-lg border border-slate-200 hover:bg-slate-50 flex items-center justify-between cursor-pointer"
                 >
@@ -1806,7 +2792,11 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   onClick={() => {
                     const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
                     d.setHours(14, 0, 0, 0);
-                    setScheduleDateTime(new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                    setScheduleDateTime(
+                      new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+                        .toISOString()
+                        .slice(0, 16),
+                    );
                   }}
                   className="w-full px-3 py-2 text-left text-xs rounded-lg border border-slate-200 hover:bg-slate-50 flex items-center justify-between cursor-pointer"
                 >
@@ -1823,7 +2813,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   type="datetime-local"
                   value={scheduleDateTime}
                   onChange={(e) => setScheduleDateTime(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0b57d0]"
                 />
               </div>
 
@@ -1831,7 +2821,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 <button
                   type="button"
                   onClick={() => setShowScheduleModal(false)}
-                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1849,10 +2839,10 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         </div>
       )}
 
-      {/* Manage Signatures Modal (Gmail Style) */}
+      {/* Manage Signatures Modal */}
       {showSignatureModal && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-md w-full overflow-hidden border border-slate-200 animate-scale-in">
             <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
               <h3 className="text-sm font-semibold">
                 {editingSigId ? 'Edit Signature' : 'Create Signature'}
@@ -1860,9 +2850,12 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               <button
                 type="button"
                 onClick={() => setShowSignatureModal(false)}
-                className="text-slate-300 hover:text-white text-lg leading-none cursor-pointer"
+                className="text-slate-300 hover:text-white p-1 rounded-md hover:bg-white/10 cursor-pointer"
+                aria-label="Close"
               >
-                &times;
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
               </button>
             </div>
 
@@ -1876,7 +2869,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   value={sigNameInput}
                   onChange={(e) => setSigNameInput(e.target.value)}
                   placeholder="e.g. E-Cell Official Signature"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0b57d0]"
                 />
               </div>
 
@@ -1911,7 +2904,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   <button
                     type="button"
                     onClick={() => setShowSignatureModal(false)}
-                    className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                    className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -1931,62 +2924,78 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
       {/* Test Email Modal */}
       {showTestModal && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <h3 className="text-sm font-semibold text-slate-800">Send Test Email</h3>
+        <div className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-md w-full overflow-hidden border border-slate-200 animate-scale-in">
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Send Test Email</h3>
               <button
                 type="button"
                 onClick={() => setShowTestModal(false)}
-                className="text-slate-400 hover:text-slate-600 text-lg leading-none"
+                className="text-slate-300 hover:text-white p-1 rounded-md hover:bg-white/10 cursor-pointer"
+                aria-label="Close"
               >
-                &times;
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
               </button>
             </div>
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-600">Send test to:</label>
-              <input
-                type="email"
-                value={testEmailAddress}
-                onChange={(e) => setTestEmailAddress(e.target.value)}
-                placeholder="your-email@example.com"
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-blue-500"
-              />
-              <p className="text-[11px] text-slate-400">
-                Sends a personalized test email using the first contact row data.
-              </p>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowTestModal(false)}
-                className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isSending}
-                onClick={handleSendTest}
-                className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded shadow-xs"
-              >
-                {isSending ? 'Sending...' : 'Send Test Now'}
-              </button>
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">Send test to</label>
+                <input
+                  type="email"
+                  value={testEmailAddress}
+                  onChange={(e) => setTestEmailAddress(e.target.value)}
+                  placeholder="your-email@example.com"
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-[#0b57d0]"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Renders and sends a personalized preview using the first recipient row.
+                </p>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowTestModal(false)}
+                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={handleSendTest}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-full shadow-xs cursor-pointer"
+                >
+                  {isSending ? 'Sending...' : 'Send Test Now'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Gmail Style Toast at bottom-left */}
+      {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-6 left-6 z-50 bg-[#202124] text-white px-4 py-3 rounded-lg shadow-xl text-xs flex items-center gap-3 animate-fade-in">
-          <span>{toast.message}</span>
+        <div
+          className={`fixed bottom-5 left-4 right-4 sm:right-auto sm:max-w-md z-50 px-4 py-3 rounded-xl shadow-elevated text-xs flex items-center justify-between gap-3 animate-fade-in border ${
+            toast.type === 'error'
+              ? 'bg-rose-950 text-rose-50 border-rose-800'
+              : toast.type === 'success'
+                ? 'bg-slate-900 text-white border-slate-700'
+                : 'bg-slate-900 text-white border-slate-700'
+          }`}
+        >
+          <span className="leading-snug">{toast.message}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="text-slate-400 hover:text-white font-bold"
+            className="text-slate-400 hover:text-white p-0.5 rounded cursor-pointer shrink-0"
+            aria-label="Dismiss notification"
           >
-            &times;
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
           </button>
         </div>
       )}
