@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -50,9 +51,18 @@ def create_template(payload: TemplateCreate, db: Session = Depends(get_db)):
     return t
 
 
+_GENERATED_MERGE_TPL_RE = re.compile(r"^Mail Merge: .* \[[0-9a-f]{8}\]$")
+
+
 @router.get("", response_model=list[TemplateOut])
-def list_templates(db: Session = Depends(get_db)):
-    return db.scalars(select(Template).order_by(Template.id.desc())).all()
+def list_templates(
+    include_generated: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    rows = db.scalars(select(Template).order_by(Template.id.desc())).all()
+    if include_generated:
+        return rows
+    return [t for t in rows if not _GENERATED_MERGE_TPL_RE.match(t.name or "")]
 
 
 @router.get("/{template_id}", response_model=TemplateOut)

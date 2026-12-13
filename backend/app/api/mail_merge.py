@@ -9,7 +9,7 @@ import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from bs4 import BeautifulSoup
@@ -24,9 +24,10 @@ from ..db import get_db, SessionLocal
 from ..models import (
     Campaign, CampaignStep, CampaignStatus, Enrollment, EnrollmentStatus,
     ScheduledSend, SendStatus, Contact, ContactStage, RecipientStage,
-    Template, User,
+    Template, User, Event, EventType, MailMergeDraft,
 )
 from ..gmail.send import send_email
+from ..gmail.replies import poll_replies_if_stale
 from ..campaigns.scheduler import blast_pending_sends, send_one_now, _sends_today
 from ..campaigns.enroll import _jittered_send_at
 from ..campaigns.window import compute_safe_schedule_plan
@@ -678,6 +679,7 @@ class MailMergeExecuteRequest(BaseModel):
     cc: Optional[str] = None
     bcc: Optional[str] = None
     attachments: Optional[list[AttachmentItem]] = None
+    draft_id: Optional[int] = None
 
 
 @router.post("/execute")
@@ -816,7 +818,7 @@ def execute_mail_merge(
             try:
                 parsed_dt = datetime.fromisoformat(payload.scheduled_at.replace("Z", "+00:00"))
                 if parsed_dt.tzinfo is not None:
-                    parsed_dt = parsed_dt.astimezone().replace(tzinfo=None)
+                    parsed_dt = parsed_dt.astimezone(timezone.utc).replace(tzinfo=None)
                 send_at = parsed_dt
             except Exception:
                 send_at = _jittered_send_at(now, db)
@@ -832,6 +834,16 @@ def execute_mail_merge(
         db.add(send)
         db.flush()
         send_ids.append(send.id)
+
+    # Remove the saved Mail Merge Draft if this send originated from a draft
+    if payload.draft_id is not None:
+        draft_obj = db.get(MailMergeDraft, payload.draft_id)
+        if draft_obj and (
+            current_user is None
+            or draft_obj.user_id is None
+            or draft_obj.user_id == current_user.id
+        ):
+            db.delete(draft_obj)
 
     db.commit()
 
@@ -888,6 +900,211 @@ def estimate_mail_merge_schedule(
     plan = compute_safe_schedule_plan(db, max(0, count), sent_today=sent_today)
     plan.pop("scheduled_slots_utc", None)
     return plan
+
+
+class MailMergeDraftPayload(BaseModel):
+    subject: str = ""
+    body: str = ""
+    cc: Optional[str] = None
+    bcc: Optional[str] = None
+    source_name: Optional[str] = None
+    sheet_url: Optional[str] = None
+    headers: list[str] = Field(default_factory=list)
+    recipients: list[dict[str, Any]] = Field(default_factory=list)
+    available_tags: list[str] = Field(default_factory=lambda: ["name", "email"])
+    attachments: Optional[list[dict[str, Any]]] = None
+
+
+def _plain_body_snippet(html_or_text: str, max_len: int = 140) -> str:
+    if not html_or_text:
+        return ""
+    try:
+        cleaned = re.sub(
+            r'<div[^>]*data-signature=["\']true["\'][^>]*>[\s\S]*?</div>',
+            "",
+            html_or_text,
+            flags=re.IGNORECASE,
+        )
+        text = BeautifulSoup(cleaned, "html.parser").get_text(" ", strip=True)
+        return text[:max_len]
+    except Exception:
+        return re.sub(r"<[^>]+>", " ", html_or_text).strip()[:max_len]
+
+
+def _serialize_draft(d: MailMergeDraft, include_full: bool = True) -> dict[str, Any]:
+    recips = d.recipients if isinstance(d.recipients, list) else []
+    data: dict[str, Any] = {
+        "id": d.id,
+        "user_id": d.user_id,
+        "subject": d.subject or "",
+        "snippet": _plain_body_snippet(d.body or ""),
+        "cc": d.cc,
+        "bcc": d.bcc,
+        "source_name": d.source_name,
+        "sheet_url": d.sheet_url,
+        "headers": d.headers if isinstance(d.headers, list) else [],
+        "available_tags": d.available_tags if isinstance(d.available_tags, list) else ["name", "email"],
+        "recipients_count": len(recips),
+        "attachments_count": len(d.attachments) if isinstance(d.attachments, list) else 0,
+        "created_at": d.created_at.isoformat() if d.created_at else "",
+        "updated_at": d.updated_at.isoformat() if d.updated_at else "",
+    }
+    if include_full:
+        data["body"] = d.body or ""
+        data["recipients"] = recips
+        data["attachments"] = d.attachments if isinstance(d.attachments, list) else []
+    return data
+
+
+@router.get("/drafts")
+def list_mail_merge_drafts(
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    q = select(MailMergeDraft).order_by(MailMergeDraft.updated_at.desc())
+    if current_user is not None:
+        q = q.where(
+            (MailMergeDraft.user_id == current_user.id) | (MailMergeDraft.user_id.is_(None))
+        )
+    rows = db.scalars(q).all()
+    return [_serialize_draft(d, include_full=True) for d in rows]
+
+
+@router.get("/drafts/{draft_id}")
+def get_mail_merge_draft(
+    draft_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    d = db.get(MailMergeDraft, draft_id)
+    if not d:
+        raise HTTPException(404, "Draft not found")
+    if current_user and d.user_id is not None and d.user_id != current_user.id:
+        raise HTTPException(403, "Not authorized to view this draft")
+    return _serialize_draft(d, include_full=True)
+
+
+@router.post("/drafts")
+def create_mail_merge_draft(
+    payload: MailMergeDraftPayload,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    now = datetime.utcnow()
+    d = MailMergeDraft(
+        user_id=current_user.id if current_user else None,
+        subject=payload.subject or "",
+        body=payload.body or "",
+        cc=(payload.cc or "").strip() or None,
+        bcc=(payload.bcc or "").strip() or None,
+        source_name=(payload.source_name or "").strip() or None,
+        sheet_url=(payload.sheet_url or "").strip() or None,
+        headers=payload.headers or [],
+        recipients=payload.recipients or [],
+        available_tags=payload.available_tags or ["name", "email"],
+        attachments=payload.attachments or None,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(d)
+    db.commit()
+    db.refresh(d)
+    return _serialize_draft(d, include_full=True)
+
+
+@router.put("/drafts/{draft_id}")
+def update_mail_merge_draft(
+    draft_id: int,
+    payload: MailMergeDraftPayload,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    d = db.get(MailMergeDraft, draft_id)
+    if not d:
+        raise HTTPException(404, "Draft not found")
+    if current_user and d.user_id is not None and d.user_id != current_user.id:
+        raise HTTPException(403, "Not authorized to update this draft")
+
+    d.subject = payload.subject or ""
+    d.body = payload.body or ""
+    d.cc = (payload.cc or "").strip() or None
+    d.bcc = (payload.bcc or "").strip() or None
+    d.source_name = (payload.source_name or "").strip() or None
+    d.sheet_url = (payload.sheet_url or "").strip() or None
+    d.headers = payload.headers or []
+    d.recipients = payload.recipients or []
+    d.available_tags = payload.available_tags or ["name", "email"]
+    d.attachments = payload.attachments or None
+    d.updated_at = datetime.utcnow()
+
+    db.commit()
+    db.refresh(d)
+    return _serialize_draft(d, include_full=True)
+
+
+@router.delete("/drafts/{draft_id}")
+def delete_mail_merge_draft(
+    draft_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    d = db.get(MailMergeDraft, draft_id)
+    if not d:
+        raise HTTPException(404, "Draft not found")
+    if current_user and d.user_id is not None and d.user_id != current_user.id:
+        raise HTTPException(403, "Not authorized to delete this draft")
+    db.delete(d)
+    db.commit()
+    return {"ok": True, "deleted_id": draft_id}
+
+
+@router.get("/inbox")
+def list_inbox_replies(
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Return received email replies for the Inbox section."""
+    try:
+        poll_replies_if_stale(db)
+    except Exception:
+        db.rollback()
+
+    q = (
+        select(Event, Contact, ScheduledSend, Enrollment, Campaign)
+        .join(Contact, Event.contact_id == Contact.id)
+        .outerjoin(ScheduledSend, Event.send_id == ScheduledSend.id)
+        .outerjoin(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .outerjoin(Campaign, Enrollment.campaign_id == Campaign.id)
+        .where(Event.type == EventType.replied)
+        .order_by(Event.created_at.desc())
+        .limit(200)
+    )
+    rows = db.execute(q).all()
+
+    items = []
+    for ev, contact, send, enr, camp in rows:
+        ev_data = ev.data if isinstance(ev.data, dict) else {}
+        base_subj = (send.sent_subject if send and send.sent_subject else None) or (
+            camp.name if camp else "Mail Merge"
+        )
+        reply_subj = (
+            base_subj
+            if base_subj.lstrip().lower().startswith("re:")
+            else f"Re: {base_subj}"
+        )
+        items.append({
+            "event_id": ev.id,
+            "contact_id": contact.id,
+            "contact_email": ev_data.get("from") or contact.email,
+            "contact_name": contact.name,
+            "campaign_id": camp.id if camp else None,
+            "campaign_name": camp.name if camp else None,
+            "enrollment_id": enr.id if enr else None,
+            "subject": reply_subj,
+            "snippet": ev_data.get("snippet") or "",
+            "created_at": ev.created_at.isoformat() if ev.created_at else "",
+        })
+    return items
 
 
 @router.get("/{campaign_id}/status")

@@ -239,3 +239,23 @@ class Setting(Base):
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
     value: Mapped[Any] = mapped_column(JSON)
 
+
+class MailMergeDraft(Base):
+    __tablename__ = "mail_merge_drafts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), index=True)
+    subject: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    cc: Mapped[Optional[str]] = mapped_column(Text)
+    bcc: Mapped[Optional[str]] = mapped_column(Text)
+    source_name: Mapped[Optional[str]] = mapped_column(String(512))
+    sheet_url: Mapped[Optional[str]] = mapped_column(Text)
+    headers: Mapped[list[str]] = mapped_column(JSON, default=list)
+    recipients: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    available_tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    attachments: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
