@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .cache import get_or_hydrate_hourly_send_count
 from .config import settings
 from .models import Campaign, Enrollment, ScheduledSend, SendStatus, User
 from .settings_store import resolve_daily_send_cap, resolve_scheduling
@@ -93,6 +94,16 @@ def user_sends_last_hour(
 ) -> int:
     now_aware = _to_aware_utc(now_utc)
     one_hour_ago_naive = (now_aware - timedelta(hours=1)).replace(tzinfo=None)
+
+    # Use Redis / in-memory sliding-window ZSET when checking real-time rate limit
+    if now_utc is None:
+        now_ep = now_aware.timestamp()
+
+        def _hydrate() -> list[float]:
+            rows = _user_sent_timestamps_between(db, user_id, one_hour_ago_naive)
+            return [ts.replace(tzinfo=timezone.utc).timestamp() for ts in rows]
+
+        return get_or_hydrate_hourly_send_count(user_id, now_ep, _hydrate)
 
     q = (
         select(func.count(ScheduledSend.id))

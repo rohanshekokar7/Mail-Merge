@@ -23,6 +23,7 @@ from ..campaigns.enroll import enroll_contacts, schedule_first_step_for_unschedu
 from ..campaigns.scheduler import send_one_now, blast_pending_sends
 from ..gmail.replies import poll_replies_if_stale
 from ..auth_utils import get_current_user_optional
+from ..cache import invalidate_analytics_cache
 
 
 class StepsPayload(BaseModel):
@@ -52,6 +53,7 @@ def create_campaign(
     db.add(c)
     db.commit()
     db.refresh(c)
+    invalidate_analytics_cache()
     return c
 
 
@@ -223,6 +225,7 @@ def delete_campaign(campaign_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "not found")
     db.delete(c)
     db.commit()
+    invalidate_analytics_cache()
     return {"ok": True}
 
 

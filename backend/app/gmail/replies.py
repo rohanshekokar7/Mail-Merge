@@ -15,6 +15,13 @@ from typing import Iterable, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..cache import (
+    acquire_distributed_lock,
+    cache_get_json,
+    cache_set_json,
+    invalidate_analytics_cache,
+    release_distributed_lock,
+)
 from ..config import settings
 from ..settings_store import resolve_email_creds
 from ..models import (
@@ -496,20 +503,25 @@ def poll_replies(db: Session) -> int:
             logger.warning("Gmail API reply poll failed for user %s: %s", user.email, e)
 
     total += _poll_imap(db)
+    if total:
+        invalidate_analytics_cache()
     return total
 
 
 def poll_replies_if_stale(db: Session, min_interval_seconds: int = 20) -> int:
-    global _last_poll_ts
-    now = time.monotonic()
-    if now - _last_poll_ts < min_interval_seconds:
-        return 0
-    if not _poll_lock.acquire(blocking=False):
+    state_key = "mm:cache:state:last_reply_poll"
+    last_state = cache_get_json(state_key)
+    now_epoch = time.time()
+    if isinstance(last_state, dict):
+        last_ep = float(last_state.get("ts") or 0.0)
+        if (now_epoch - last_ep) < min_interval_seconds:
+            return 0
+
+    lock_tok = acquire_distributed_lock("poll_replies", ttl_seconds=55)
+    if not lock_tok:
         return 0
     try:
-        if time.monotonic() - _last_poll_ts < min_interval_seconds:
-            return 0
-        _last_poll_ts = time.monotonic()
+        cache_set_json(state_key, {"ts": time.time()}, ttl_seconds=max(30, min_interval_seconds * 2))
         return poll_replies(db)
     finally:
-        _poll_lock.release()
+        release_distributed_lock("poll_replies", lock_tok)

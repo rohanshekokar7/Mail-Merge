@@ -41,6 +41,7 @@ from .api import stats as stats_api
 from .api import settings_api as settings_api_mod
 from .api import mail_merge as mail_merge_api
 from .gmail.auth import connection_ok
+from .cache import cache_status
 from .settings_store import resolve_email_creds
 from .db import get_db
 from fastapi import Depends
@@ -165,6 +166,14 @@ async def validation_handler(request: Request, exc: RequestValidationError):
 @app.get("/api/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/api/health/infra")
+def health_infra():
+    return {
+        "ok": True,
+        "cache": cache_status(),
+    }
 
 
 @app.get("/api/health/window")

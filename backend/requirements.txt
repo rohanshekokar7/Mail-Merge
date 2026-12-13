@@ -12,3 +12,4 @@ beautifulsoup4
 itsdangerous
 python-multipart
 dnspython>=2.6
+redis>=5.0

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func, distinct, case, or_
 from sqlalchemy.orm import Session
 
+from ..cache import cache_get_json, cache_set_json, make_cache_key
 from ..db import get_db
 from ..models import (
     Campaign,
@@ -28,6 +29,11 @@ router = APIRouter(prefix="/api/stats", tags=["stats"])
 
 @router.get("/dashboard")
 def dashboard(db: Session = Depends(get_db)):
+    cache_key = "mm:cache:dashboard:summary"
+    cached = cache_get_json(cache_key)
+    if isinstance(cached, dict) and "stage_counts" in cached:
+        return cached
+
     per_stage: dict[str, int] = {}
     for s in ContactStage:
         per_stage[s.value] = db.scalar(
@@ -53,7 +59,7 @@ def dashboard(db: Session = Depends(get_db)):
         select(func.count(ScheduledSend.id)).where(ScheduledSend.status == SendStatus.pending)
     ) or 0
 
-    return {
+    result = {
         "stage_counts": per_stage,
         "sends_today": sends_today,
         "opens_7d": _ev(EventType.opened),
@@ -61,6 +67,8 @@ def dashboard(db: Session = Depends(get_db)):
         "replies_7d": _ev(EventType.replied),
         "upcoming_queue_count": upcoming,
     }
+    cache_set_json(cache_key, result, ttl_seconds=15)
+    return result
 
 
 def _parse_iso_date(val: Optional[str], end_of_day: bool = False) -> Optional[datetime]:
@@ -95,6 +103,24 @@ def analytics(
     db: Session = Depends(get_db),
 ):
     """Comprehensive analytics endpoint supporting multi-dimensional filtering."""
+    analytics_cache_key = make_cache_key(
+        "analytics",
+        {
+            "days": days,
+            "date_from": date_from,
+            "date_to": date_to,
+            "campaign_id": campaign_id,
+            "status": status.value if status else None,
+            "stage": stage.value if stage else None,
+            "delivery_status": delivery_status.value if delivery_status else None,
+            "source": source,
+            "search": search,
+        },
+    )
+    cached_analytics = cache_get_json(analytics_cache_key)
+    if isinstance(cached_analytics, dict) and "kpis" in cached_analytics:
+        return cached_analytics
+
     now = datetime.utcnow()
     start_dt = _parse_iso_date(date_from, end_of_day=False)
     end_dt = _parse_iso_date(date_to, end_of_day=True)
@@ -505,7 +531,7 @@ def analytics(
     total_contacts_global = int(db.scalar(select(func.count(Contact.id))) or 0)
     total_campaigns_global = int(db.scalar(select(func.count(Campaign.id))) or 0)
 
-    return {
+    payload_out = {
         "kpis": {
             "total_campaigns": matched_campaigns if (campaign_id or status or like_expr) else total_campaigns_global,
             "total_contacts": matched_contacts if (campaign_id or stage or source or like_expr) else total_contacts_global,
@@ -546,3 +572,5 @@ def analytics(
             "sources": all_sources,
         },
     }
+    cache_set_json(analytics_cache_key, payload_out, ttl_seconds=20)
+    return payload_out

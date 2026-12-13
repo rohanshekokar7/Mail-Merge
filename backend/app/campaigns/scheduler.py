@@ -26,6 +26,12 @@ from .window import is_in_window, next_in_window
 from ..models import RecipientStage
 from ..settings_store import resolve_scheduling, resolve_daily_send_cap
 from ..auth_utils import resolve_user_sending_creds
+from ..cache import (
+    acquire_distributed_lock,
+    invalidate_analytics_cache,
+    record_hourly_send_timestamp,
+    release_distributed_lock,
+)
 from ..maturing import (
     evaluate_user_maturity,
     user_sends_last_hour,
@@ -167,6 +173,9 @@ def tick_send_queue() -> None:
         total = len(pending)
 
         for idx, s in enumerate(pending):
+            lock_tok = acquire_distributed_lock(f"send:{s.id}", ttl_seconds=60)
+            if not lock_tok:
+                continue
             try:
                 enrollment = s.enrollment
                 contact = enrollment.contact
@@ -224,6 +233,11 @@ def tick_send_queue() -> None:
                 enqueue_next_step(db, enrollment, step)
 
                 db.commit()
+                record_hourly_send_timestamp(
+                    campaign.user_id, member_id=f"send:{s.id}"
+                )
+                record_hourly_send_timestamp(None, member_id=f"send:{s.id}")
+                invalidate_analytics_cache()
             except Exception as e:
                 db.rollback()
                 s2 = db.get(ScheduledSend, s.id)
@@ -231,6 +245,9 @@ def tick_send_queue() -> None:
                     s2.status = SendStatus.failed
                     s2.error = str(e)[:1000]
                     db.commit()
+                invalidate_analytics_cache()
+            finally:
+                release_distributed_lock(f"send:{s.id}", lock_tok)
 
             # Jitter between sends to look less automated. NOTE: APScheduler tick is single-threaded,
             # so sleeping here blocks the next tick. With max=120s and batch of 5 that's up to ~10 min
@@ -247,79 +264,95 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
 
     Eligibility checks (unsubscribed / stage / enrollment / campaign status)
     still apply; the send is marked 'skipped' if any fail.
+    Protected by a distributed Redis lock so concurrent workers never double-send.
     """
-    s = db.get(ScheduledSend, send_id)
-    if s is None:
-        raise ValueError("send not found")
-    if s.status != SendStatus.pending:
-        raise ValueError(f"send is already {s.status.value}")
-
-    enrollment = s.enrollment
-    contact = enrollment.contact
-    campaign = enrollment.campaign
-
-    reasons = []
-    if contact.unsubscribed:
-        reasons.append("contact unsubscribed")
-    if enrollment.stage in SKIP_RECIPIENT_STAGES:
-        reasons.append(f"recipient stage={enrollment.stage.value}")
-    if contact.stage in SKIP_CONTACT_STAGES:
-        reasons.append(f"contact stage={contact.stage.value}")
-    if enrollment.status == EnrollmentStatus.stopped:
-        reasons.append(f"enrollment status={enrollment.status.value}")
-    if campaign.status != CampaignStatus.active:
-        reasons.append(f"campaign status={campaign.status.value}")
-    if reasons:
-        s.status = SendStatus.skipped
-        s.error = "skipped: " + "; ".join(reasons)
-        db.commit()
-        return s
+    lock_tok = acquire_distributed_lock(f"send:{send_id}", ttl_seconds=60)
+    if not lock_tok:
+        s_existing = db.get(ScheduledSend, send_id)
+        if s_existing is None:
+            raise ValueError("send not found")
+        return s_existing
 
     try:
-        step = s.step
-        template = step.template
-        subject, body, fmt = render_email(db, template, contact, s)
-        in_reply_to, references, subject_override = _thread_context(db, enrollment)
-        if subject_override is not None:
-            subject = subject_override
-        db.flush()
+        s = db.get(ScheduledSend, send_id)
+        if s is None:
+            raise ValueError("send not found")
+        if s.status != SendStatus.pending:
+            raise ValueError(f"send is already {s.status.value}")
 
-        user_creds = resolve_user_sending_creds(db, campaign.user) if campaign.user else None
-        cf = contact.custom_fields or {}
-        msg_id, thread_id = send_email(
-            contact.email, subject, body, fmt,
-            in_reply_to=in_reply_to, references=references,
-            creds=user_creds,
-            cc=cf.get("_cc"),
-            bcc=cf.get("_bcc"),
-            attachments=campaign.attachments or None,
-        )
-        s.gmail_message_id = msg_id
-        s.gmail_thread_id = thread_id
-        s.sent_subject = subject
-        s.status = SendStatus.sent
-        s.sent_at = datetime.utcnow()
+        enrollment = s.enrollment
+        contact = enrollment.contact
+        campaign = enrollment.campaign
 
-        db.add(Event(
-            contact_id=contact.id,
-            send_id=s.id,
-            type=EventType.sent,
-            data={"gmail_message_id": msg_id, "thread_id": thread_id},
-        ))
-
-        auto_advance_on_event(db, contact, EventType.sent, enrollment=enrollment)
-        enqueue_next_step(db, enrollment, step)
-
-        db.commit()
-        return s
-    except Exception as e:
-        db.rollback()
-        s2 = db.get(ScheduledSend, send_id)
-        if s2:
-            s2.status = SendStatus.failed
-            s2.error = str(e)[:1000]
+        reasons = []
+        if contact.unsubscribed:
+            reasons.append("contact unsubscribed")
+        if enrollment.stage in SKIP_RECIPIENT_STAGES:
+            reasons.append(f"recipient stage={enrollment.stage.value}")
+        if contact.stage in SKIP_CONTACT_STAGES:
+            reasons.append(f"contact stage={contact.stage.value}")
+        if enrollment.status == EnrollmentStatus.stopped:
+            reasons.append(f"enrollment status={enrollment.status.value}")
+        if campaign.status != CampaignStatus.active:
+            reasons.append(f"campaign status={campaign.status.value}")
+        if reasons:
+            s.status = SendStatus.skipped
+            s.error = "skipped: " + "; ".join(reasons)
             db.commit()
-        raise
+            invalidate_analytics_cache()
+            return s
+
+        try:
+            step = s.step
+            template = step.template
+            subject, body, fmt = render_email(db, template, contact, s)
+            in_reply_to, references, subject_override = _thread_context(db, enrollment)
+            if subject_override is not None:
+                subject = subject_override
+            db.flush()
+
+            user_creds = resolve_user_sending_creds(db, campaign.user) if campaign.user else None
+            cf = contact.custom_fields or {}
+            msg_id, thread_id = send_email(
+                contact.email, subject, body, fmt,
+                in_reply_to=in_reply_to, references=references,
+                creds=user_creds,
+                cc=cf.get("_cc"),
+                bcc=cf.get("_bcc"),
+                attachments=campaign.attachments or None,
+            )
+            s.gmail_message_id = msg_id
+            s.gmail_thread_id = thread_id
+            s.sent_subject = subject
+            s.status = SendStatus.sent
+            s.sent_at = datetime.utcnow()
+
+            db.add(Event(
+                contact_id=contact.id,
+                send_id=s.id,
+                type=EventType.sent,
+                data={"gmail_message_id": msg_id, "thread_id": thread_id},
+            ))
+
+            auto_advance_on_event(db, contact, EventType.sent, enrollment=enrollment)
+            enqueue_next_step(db, enrollment, step)
+
+            db.commit()
+            record_hourly_send_timestamp(campaign.user_id, member_id=f"send:{s.id}")
+            record_hourly_send_timestamp(None, member_id=f"send:{s.id}")
+            invalidate_analytics_cache()
+            return s
+        except Exception as e:
+            db.rollback()
+            s2 = db.get(ScheduledSend, send_id)
+            if s2:
+                s2.status = SendStatus.failed
+                s2.error = str(e)[:1000]
+                db.commit()
+            invalidate_analytics_cache()
+            raise
+    finally:
+        release_distributed_lock(f"send:{send_id}", lock_tok)
 
 
 def blast_pending_sends(send_ids: list[int], enforce_rate_limits: bool = True) -> None:

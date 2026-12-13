@@ -12,6 +12,8 @@ from typing import Any, Optional
 import dns.resolver
 from email_validator import validate_email, EmailNotValidError
 
+from .cache import cache_get_json, cache_set_json, make_cache_key
+
 logger = logging.getLogger("app")
 
 # Common domain typos made in contact CSV lists
@@ -57,17 +59,25 @@ SPAM_TRIGGER_PATTERNS = [
 @lru_cache(maxsize=4096)
 def _check_domain_deliverability(domain: str) -> tuple[bool, Optional[str]]:
     """Check whether a domain has active MX records or can accept email.
-    
-    Uses lru_cache so checking 200 emails sharing identical domains (e.g. gmail.com)
-    executes in sub-millisecond memory lookups.
+
+    Uses Redis (6h TTL) + process lru_cache so checking thousands of emails
+    across workers executes in sub-millisecond lookups.
     """
+    cache_key = f"mm:cache:dns_mx:{domain.lower()}"
+    cached = cache_get_json(cache_key)
+    if isinstance(cached, dict) and "ok" in cached:
+        return bool(cached["ok"]), cached.get("err")
+
     dummy_email = f"deliverability_probe@{domain}"
     try:
         # validate_email with check_deliverability=True executes DNS MX & A checks
         validate_email(dummy_email, check_deliverability=True)
+        cache_set_json(cache_key, {"ok": True, "err": None}, ttl_seconds=21600)
         return True, None
     except EmailNotValidError as e:
-        return False, str(e)
+        err_s = str(e)
+        cache_set_json(cache_key, {"ok": False, "err": err_s}, ttl_seconds=3600)
+        return False, err_s
     except Exception as e:
         logger.debug("DNS check error for domain %s: %s", domain, e)
         return False, f"DNS resolution failed: {e}"
@@ -535,6 +545,14 @@ def verify_sender_domain_dns(
     if not domain or "." not in domain:
         domain = "ecell-iitkgp.org"
 
+    auth_cache_key = make_cache_key(
+        "dns_auth",
+        {"domain": domain, "base_url": base_url, "sel": dkim_selector or ""},
+    )
+    cached_auth = cache_get_json(auth_cache_key)
+    if isinstance(cached_auth, dict) and cached_auth.get("domain") == domain:
+        return cached_auth
+
     alignment = check_tracking_url_alignment(f"outreach@{domain}", base_url)
 
     # 1. SPF Check
@@ -759,7 +777,7 @@ def verify_sender_domain_dns(
     else:
         overall = "warn"
 
-    return {
+    result = {
         "domain": domain,
         "overall_status": overall,
         "spf": spf_info,
@@ -767,3 +785,5 @@ def verify_sender_domain_dns(
         "dmarc": dmarc_info,
         "tracking_alignment": alignment,
     }
+    cache_set_json(auth_cache_key, result, ttl_seconds=180)
+    return result

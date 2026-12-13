@@ -13,6 +13,7 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..cache import rate_limit_allow
 from ..config import settings
 from ..db import get_db
 from ..models import User, UserRole
@@ -95,8 +96,21 @@ def _serialize_user(user: User) -> dict:
     }
 
 
+def _enforce_auth_rate_limit(request: Request, action: str, limit: int = 20) -> None:
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = fwd or (request.client.host if request.client else "local")
+    allowed, _cnt, retry_after = rate_limit_allow(f"auth:{action}:{client_ip}", limit=limit, window_seconds=60)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many {action} attempts. Please wait {retry_after}s and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 @router.post("/register")
-def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)):
+def register_user(request: Request, payload: UserRegisterRequest, db: Session = Depends(get_db)):
+    _enforce_auth_rate_limit(request, "register", limit=15)
     clean_email = payload.email.strip().lower()
     existing = db.scalar(select(User).where(User.email == clean_email))
     if existing:
@@ -134,7 +148,8 @@ def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login")
-def login_user(payload: UserLoginRequest, db: Session = Depends(get_db)):
+def login_user(request: Request, payload: UserLoginRequest, db: Session = Depends(get_db)):
+    _enforce_auth_rate_limit(request, "login", limit=25)
     clean_email = payload.email.strip().lower()
     user = db.scalar(select(User).where(User.email == clean_email))
     if not user:

@@ -8,6 +8,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..cache import invalidate_analytics_cache
 from ..db import get_db
 from ..models import TrackingToken, TokenKind, Event, EventType, ScheduledSend
 from ..tracking.pixel import PIXEL_GIF
@@ -47,6 +48,7 @@ def open_pixel(token: str, db: Session = Depends(get_db)):
         if not existing:
             auto_advance_on_event(db, contact, EventType.opened, enrollment=enrollment)
         db.commit()
+        invalidate_analytics_cache()
 
     return Response(content=PIXEL_GIF, media_type="image/gif", headers=headers)
 
@@ -114,5 +116,6 @@ def click_redirect(token: str, u: Optional[str] = Query(None), db: Session = Dep
                 data={"token": token, "url": original_url},
             ))
             db.commit()
+            invalidate_analytics_cache()
 
     return RedirectResponse(url=original_url, status_code=302)

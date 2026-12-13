@@ -33,6 +33,7 @@ from ..campaigns.enroll import _jittered_send_at
 from ..campaigns.window import compute_safe_schedule_plan
 from ..settings_store import resolve_base_url, resolve_daily_send_cap
 from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
+from ..cache import invalidate_analytics_cache
 from ..deliverability import verify_recipients_list, analyze_spam_risk, verify_single_email
 
 logger = logging.getLogger("app")
@@ -856,6 +857,7 @@ def execute_mail_merge(
             db.delete(draft_obj)
 
     db.commit()
+    invalidate_analytics_cache()
 
     # 5. Safe sending: cap immediate burst to <=25/hr and user's matured daily quota,
     #    and schedule remaining emails into exact office-hours slots.
