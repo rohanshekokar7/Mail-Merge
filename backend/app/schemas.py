@@ -95,6 +95,25 @@ class CampaignUpdate(BaseModel):
     thread_emails: Optional[bool] = None
 
 
+class CampaignSummaryOut(BaseModel):
+    enrolled: int = 0
+    recipients: int = 0
+    total_sends: int = 0
+    sent: int = 0
+    pending: int = 0
+    failed: int = 0
+    skipped: int = 0
+    opens: int = 0
+    clicks: int = 0
+    replies: int = 0
+    bounces: int = 0
+    open_rate: float = 0.0
+    click_rate: float = 0.0
+    reply_rate: float = 0.0
+    registered_rate: float = 0.0
+    next_send_at: Optional[datetime] = None
+
+
 class CampaignOut(ORMBase):
     id: int
     name: str
@@ -102,6 +121,7 @@ class CampaignOut(ORMBase):
     thread_emails: bool
     created_at: datetime
     steps: list[CampaignStepOut] = []
+    summary: Optional[CampaignSummaryOut] = None
 
 
 class EnrollRequest(BaseModel):

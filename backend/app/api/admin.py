@@ -117,7 +117,9 @@ def list_admin_users(
         mails_opened = (
             db.scalar(
                 select(func.count(Event.id))
-                .join(Campaign, Event.campaign_id == Campaign.id)
+                .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+                .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .join(Campaign, Enrollment.campaign_id == Campaign.id)
                 .where(Campaign.user_id == u.id, Event.type == EventType.opened)
             )
             or 0
@@ -125,7 +127,9 @@ def list_admin_users(
         mails_replied = (
             db.scalar(
                 select(func.count(Event.id))
-                .join(Campaign, Event.campaign_id == Campaign.id)
+                .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+                .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .join(Campaign, Enrollment.campaign_id == Campaign.id)
                 .where(Campaign.user_id == u.id, Event.type == EventType.replied)
             )
             or 0
@@ -270,17 +274,19 @@ def list_all_mail_merges(
 
         opened_count = (
             db.scalar(
-                select(func.count(Event.id)).where(
-                    Event.campaign_id == c.id, Event.type == EventType.opened
-                )
+                select(func.count(Event.id))
+                .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+                .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .where(Enrollment.campaign_id == c.id, Event.type == EventType.opened)
             )
             or 0
         )
         replied_count = (
             db.scalar(
-                select(func.count(Event.id)).where(
-                    Event.campaign_id == c.id, Event.type == EventType.replied
-                )
+                select(func.count(Event.id))
+                .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+                .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .where(Enrollment.campaign_id == c.id, Event.type == EventType.replied)
             )
             or 0
         )

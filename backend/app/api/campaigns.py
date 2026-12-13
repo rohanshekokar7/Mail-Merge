@@ -16,7 +16,7 @@ from sqlalchemy import delete as sa_delete
 from pydantic import BaseModel
 
 from ..schemas import (
-    CampaignCreate, CampaignUpdate, CampaignOut, CampaignStepIn,
+    CampaignCreate, CampaignUpdate, CampaignOut, CampaignSummaryOut, CampaignStepIn,
     EnrollRequest,
 )
 from ..campaigns.enroll import enroll_contacts, schedule_first_step_for_unscheduled
@@ -55,9 +55,133 @@ def create_campaign(
     return c
 
 
+def _compute_campaign_summaries(db: Session, campaign_ids: list[int]) -> dict[int, CampaignSummaryOut]:
+    if not campaign_ids:
+        return {}
+
+    # 1. Enrollment counts + registered counts per campaign
+    enr_rows = db.execute(
+        select(
+            Enrollment.campaign_id,
+            func.count(Enrollment.id),
+            func.sum(case((Contact.stage == ContactStage.registered, 1), else_=0)),
+        )
+        .join(Contact, Enrollment.contact_id == Contact.id)
+        .where(Enrollment.campaign_id.in_(campaign_ids))
+        .group_by(Enrollment.campaign_id)
+    ).all()
+    enr_map: dict[int, tuple[int, int]] = {
+        cid: (int(total or 0), int(reg or 0)) for cid, total, reg in enr_rows
+    }
+
+    # 2. ScheduledSend status breakdown + distinct sent recipients + next pending send_at
+    send_rows = db.execute(
+        select(
+            Enrollment.campaign_id,
+            func.count(ScheduledSend.id),
+            func.sum(case((ScheduledSend.status == SendStatus.sent, 1), else_=0)),
+            func.sum(case((ScheduledSend.status == SendStatus.pending, 1), else_=0)),
+            func.sum(case((ScheduledSend.status == SendStatus.failed, 1), else_=0)),
+            func.sum(case((ScheduledSend.status == SendStatus.skipped, 1), else_=0)),
+            func.count(
+                distinct(
+                    case(
+                        (ScheduledSend.status == SendStatus.sent, Enrollment.contact_id),
+                        else_=None,
+                    )
+                )
+            ),
+            func.min(
+                case(
+                    (ScheduledSend.status == SendStatus.pending, ScheduledSend.send_at),
+                    else_=None,
+                )
+            ),
+        )
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .where(Enrollment.campaign_id.in_(campaign_ids))
+        .group_by(Enrollment.campaign_id)
+    ).all()
+    send_map: dict[int, tuple[int, int, int, int, int, int, Optional[object]]] = {
+        cid: (
+            int(tot or 0),
+            int(sent or 0),
+            int(pend or 0),
+            int(fail or 0),
+            int(skip or 0),
+            int(sent_recips or 0),
+            next_at,
+        )
+        for cid, tot, sent, pend, fail, skip, sent_recips, next_at in send_rows
+    }
+
+    # 3. Unique contact engagement counts per event type
+    ev_rows = db.execute(
+        select(
+            Enrollment.campaign_id,
+            Event.type,
+            func.count(distinct(Event.contact_id)),
+        )
+        .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .where(
+            Enrollment.campaign_id.in_(campaign_ids),
+            Event.type.in_([EventType.opened, EventType.clicked, EventType.replied, EventType.bounced]),
+        )
+        .group_by(Enrollment.campaign_id, Event.type)
+    ).all()
+    ev_map: dict[tuple[int, EventType], int] = {
+        (cid, etype): int(cnt or 0) for cid, etype, cnt in ev_rows
+    }
+
+    out: dict[int, CampaignSummaryOut] = {}
+    for cid in campaign_ids:
+        enrolled, registered = enr_map.get(cid, (0, 0))
+        tot_sends, sent, pending, failed, skipped, sent_recips, next_at = send_map.get(
+            cid, (0, 0, 0, 0, 0, 0, None)
+        )
+        opens = ev_map.get((cid, EventType.opened), 0)
+        clicks = ev_map.get((cid, EventType.clicked), 0)
+        replies = ev_map.get((cid, EventType.replied), 0)
+        bounces = ev_map.get((cid, EventType.bounced), 0) + failed
+        denom = sent_recips or sent
+        display_recipients = max(enrolled, tot_sends, sent_recips)
+
+        def _r(num: int, d: int) -> float:
+            return round(num / d, 4) if d > 0 else 0.0
+
+        out[cid] = CampaignSummaryOut(
+            enrolled=enrolled,
+            recipients=display_recipients,
+            total_sends=tot_sends,
+            sent=sent,
+            pending=pending,
+            failed=failed,
+            skipped=skipped,
+            opens=opens,
+            clicks=clicks,
+            replies=replies,
+            bounces=bounces,
+            open_rate=_r(opens, denom),
+            click_rate=_r(clicks, denom),
+            reply_rate=_r(replies, denom),
+            registered_rate=_r(registered, enrolled),
+            next_send_at=next_at,
+        )
+    return out
+
+
+def _serialize_campaign(c: Campaign, summary: Optional[CampaignSummaryOut] = None) -> CampaignOut:
+    dto = CampaignOut.model_validate(c)
+    dto.summary = summary
+    return dto
+
+
 @router.get("", response_model=list[CampaignOut])
 def list_campaigns(db: Session = Depends(get_db)):
-    return db.scalars(select(Campaign).order_by(Campaign.created_at.desc())).all()
+    campaigns = list(db.scalars(select(Campaign).order_by(Campaign.created_at.desc())).all())
+    summaries = _compute_campaign_summaries(db, [c.id for c in campaigns])
+    return [_serialize_campaign(c, summaries.get(c.id)) for c in campaigns]
 
 
 @router.get("/{campaign_id}", response_model=CampaignOut)
@@ -65,7 +189,8 @@ def get_campaign(campaign_id: int, db: Session = Depends(get_db)):
     c = db.get(Campaign, campaign_id)
     if not c:
         raise HTTPException(404, "not found")
-    return c
+    summaries = _compute_campaign_summaries(db, [c.id])
+    return _serialize_campaign(c, summaries.get(c.id))
 
 
 @router.patch("/{campaign_id}", response_model=CampaignOut)
