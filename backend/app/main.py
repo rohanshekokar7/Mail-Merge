@@ -42,6 +42,7 @@ from .api import settings_api as settings_api_mod
 from .api import mail_merge as mail_merge_api
 from .gmail.auth import connection_ok
 from .cache import cache_status
+from .task_queue import queue_status, shutdown_task_executor
 from .settings_store import resolve_email_creds
 from .db import get_db
 from fastapi import Depends
@@ -59,16 +60,20 @@ async def lifespan(app: FastAPI):
         seed_default_admin_if_empty(_db)
     finally:
         _db.close()
-    scheduler = build_scheduler()
-    scheduler.start()
+    scheduler = None
+    if not settings.DISABLE_EMBEDDED_SCHEDULER:
+        scheduler = build_scheduler()
+        scheduler.start()
     app.state.scheduler = scheduler
     try:
         yield
     finally:
-        try:
-            scheduler.shutdown(wait=False)
-        except Exception:
-            pass
+        if scheduler is not None:
+            try:
+                scheduler.shutdown(wait=False)
+            except Exception:
+                pass
+        shutdown_task_executor(wait=False)
 
 
 app = FastAPI(title="dripbox", lifespan=lifespan)
@@ -173,6 +178,7 @@ def health_infra():
     return {
         "ok": True,
         "cache": cache_status(),
+        "queue": queue_status(),
     }
 
 

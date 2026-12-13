@@ -356,60 +356,15 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
 
 
 def blast_pending_sends(send_ids: list[int], enforce_rate_limits: bool = True) -> None:
-    """Fire a list of pending sends back-to-back with human-like pacing.
+    """Dispatch a batch of pending sends asynchronously via the ARQ + Redis task queue
+    (or managed graceful-shutdown executor fallback when no external worker is active).
 
-    Spaces sends by random.uniform(SEND_JITTER_MIN_SECONDS, SEND_JITTER_MAX_SECONDS)
-    so it doesn't look mechanical. When `enforce_rate_limits` is True, enforces
-    both the user's matured daily quota and the 25/hour safe-sending cap,
-    rescheduling any overflow into upcoming office-hours slots.
+    Eliminates raw unmanaged daemon threads while preserving human-like jitter spacing,
+    matured daily caps, and 25/hour safe-sending enforcement.
     """
-    import threading
+    from ..task_queue import enqueue_send_batch
 
-    def _worker() -> None:
-        lo = max(5, settings.SEND_JITTER_MIN_SECONDS)
-        hi = max(12, settings.SEND_JITTER_MAX_SECONDS)
-        hourly_cap = max(1, settings.HOURLY_SEND_CAP)
-        total = len(send_ids)
-        logger.info("send-all: starting blast of %d sends", total)
-        for idx, sid in enumerate(send_ids):
-            sent_this_iter = False
-            db = SessionLocal()
-            try:
-                if enforce_rate_limits:
-                    s_row = db.get(ScheduledSend, sid)
-                    if s_row and s_row.status == SendStatus.pending:
-                        camp_user = s_row.enrollment.campaign.user
-                        uid = camp_user.id if camp_user else None
-                        d_cap = (
-                            evaluate_user_maturity(db, camp_user)
-                            if camp_user is not None
-                            else resolve_daily_send_cap(db)
-                        )
-                        if user_sends_today(db, uid) >= d_cap:
-                            s_row.send_at = next_in_window(
-                                datetime.utcnow() + timedelta(hours=16), db=db
-                            )
-                            db.commit()
-                            continue
-                        if user_sends_last_hour(db, uid) >= hourly_cap:
-                            s_row.send_at = next_in_window(
-                                datetime.utcnow() + timedelta(minutes=60), db=db
-                            )
-                            db.commit()
-                            continue
-                send_one_now(db, sid)
-                sent_this_iter = True
-            except Exception:
-                logger.exception("send-all: failed send_id=%s", sid)
-            finally:
-                db.close()
-            if sent_this_iter and idx < total - 1 and (lo > 0 or hi > 0):
-                a, b = sorted((lo, hi))
-                time.sleep(random.uniform(a, b))
-        logger.info("send-all: completed blast of %d sends", total)
-
-    t = threading.Thread(target=_worker, daemon=True, name="send-all-blast")
-    t.start()
+    enqueue_send_batch(send_ids, enforce_rate_limits=enforce_rate_limits)
 
 
 def poll_replies_job() -> None:
