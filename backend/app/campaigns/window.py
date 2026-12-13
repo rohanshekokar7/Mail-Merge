@@ -6,7 +6,14 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from ..config import settings
+from ..models import User
 from ..settings_store import resolve_scheduling, resolve_daily_send_cap
+from ..maturing import (
+    evaluate_user_maturity,
+    user_sends_last_hour,
+    user_sends_today,
+)
 
 
 def _is_in_window_local(now_local: datetime, sched: dict) -> bool:
@@ -112,14 +119,21 @@ def window_status(db: Session | None = None) -> dict:
 def compute_safe_schedule_plan(
     db: Session | None,
     total_count: int,
-    sent_today: int = 0,
+    sent_today: int | None = None,
     now_utc: datetime | None = None,
-    safe_batch: int = 25,
-    batch_gap_minutes: int = 45,
+    safe_batch: int | None = None,
+    batch_gap_minutes: int = 60,
+    user: User | None = None,
+    sent_last_hour: int | None = None,
 ) -> dict:
-    """Compute exact office-hours-aware send slots and completion estimate."""
+    """Compute exact office-hours-aware send slots and completion estimate.
+
+    Enforces:
+    - Per-user Account Maturing daily limit (20/day -> +10/+20 -> 300/day max)
+    - Hourly Safe Sending ceiling (max 25 mails per rolling 60-minute hour)
+    """
     sched = resolve_scheduling(db)
-    daily_cap = max(1, resolve_daily_send_cap(db))
+    hourly_cap = max(1, safe_batch or settings.HOURLY_SEND_CAP)
     tz = ZoneInfo(sched["timezone"])
 
     if now_utc is None:
@@ -129,9 +143,26 @@ def compute_safe_schedule_plan(
     else:
         now_aware = now_utc.astimezone(timezone.utc)
 
+    if db is not None and user is not None:
+        daily_cap = max(1, evaluate_user_maturity(db, user, now_utc=now_aware))
+        if sent_today is None:
+            sent_today = user_sends_today(db, user.id, now_utc=now_aware)
+        if sent_last_hour is None:
+            sent_last_hour = user_sends_last_hour(db, user.id, now_utc=now_aware)
+    else:
+        daily_cap = max(1, resolve_daily_send_cap(db))
+        if sent_today is None:
+            sent_today = user_sends_today(db, None, now_utc=now_aware) if db is not None else 0
+        if sent_last_hour is None:
+            sent_last_hour = user_sends_last_hour(db, None, now_utc=now_aware) if db is not None else 0
+
     now_local = now_aware.astimezone(tz)
     in_window_now = True if not sched["enabled"] else _is_in_window_local(now_local, sched)
     remaining_today = max(0, daily_cap - sent_today)
+    remaining_this_hour = max(0, min(remaining_today, hourly_cap - sent_last_hour))
+    max_cap = settings.MATURITY_MAX_CAP
+    active_inc = settings.MATURITY_ACTIVE_INCREMENT
+    passive_inc = settings.MATURITY_PASSIVE_INCREMENT
 
     if total_count <= 0:
         return {
@@ -139,7 +170,13 @@ def compute_safe_schedule_plan(
             "immediate_count": 0,
             "queued_count": 0,
             "daily_cap": daily_cap,
-            "safe_batch_size": safe_batch,
+            "max_daily_cap": max_cap,
+            "hourly_cap": hourly_cap,
+            "sent_today": sent_today,
+            "sent_last_hour": sent_last_hour,
+            "remaining_today": remaining_today,
+            "remaining_this_hour": remaining_this_hour,
+            "safe_batch_size": hourly_cap,
             "in_office_hours_now": in_window_now,
             "office_hours_label": f"{sched['hour_start']:02d}:00–{sched['hour_end']:02d}:00 {sched['timezone']}"
             + (" (Mon–Fri)" if sched["weekdays_only"] else " (Daily)"),
@@ -150,29 +187,61 @@ def compute_safe_schedule_plan(
             "scheduled_slots_utc": [],
         }
 
-    if total_count <= safe_batch and remaining_today >= total_count:
+    # Immediate safe burst respects BOTH remaining_today AND remaining_this_hour (<= 25/hr)
+    if total_count <= remaining_this_hour:
         immediate_count = total_count
-    elif in_window_now and remaining_today > 0:
-        immediate_count = min(total_count, safe_batch, remaining_today)
+    elif in_window_now and remaining_this_hour > 0:
+        immediate_count = min(total_count, remaining_this_hour)
     else:
         immediate_count = 0
 
     queued_count = total_count - immediate_count
     scheduled_slots_utc: list[datetime] = []
     used_on_day: dict = {now_local.date(): sent_today + immediate_count}
+    cap_for_day: dict = {now_local.date(): daily_cap}
 
-    cursor_local = now_local + timedelta(minutes=30) if immediate_count > 0 else now_local
+    def _get_day_cap(target_day) -> int:
+        if target_day in cap_for_day:
+            return cap_for_day[target_day]
+        # Walk forward from latest known day applying maturing rules (+20 if hit, +10 otherwise)
+        known_days = sorted(cap_for_day.keys())
+        last_d = known_days[-1]
+        cur_c = cap_for_day[last_d]
+        if user is None:
+            cap_for_day[target_day] = cur_c
+            return cur_c
+        d_iter = last_d
+        while d_iter < target_day:
+            used_d = used_on_day.get(d_iter, 0)
+            if cur_c < max_cap:
+                cur_c = min(max_cap, cur_c + (active_inc if used_d >= cur_c else passive_inc))
+            d_iter = d_iter + timedelta(days=1)
+            cap_for_day[d_iter] = cur_c
+        return cap_for_day[target_day]
+
+    # Wait 60 minutes after an immediate burst (or if current hour budget is exhausted)
+    if immediate_count > 0 or remaining_this_hour == 0:
+        cursor_local = now_local + timedelta(minutes=batch_gap_minutes)
+    else:
+        cursor_local = now_local
+
     batch_pos = 0
     last_local = now_local + timedelta(seconds=immediate_count * 9)
 
     for _ in range(queued_count):
         if sched["enabled"]:
             cursor_local = _next_window_start_local(cursor_local, sched)
-            while used_on_day.get(cursor_local.date(), 0) >= daily_cap:
+            while used_on_day.get(cursor_local.date(), 0) >= _get_day_cap(cursor_local.date()):
                 next_day = (cursor_local + timedelta(days=1)).replace(
                     hour=sched["hour_start"], minute=0, second=0, microsecond=0
                 )
                 cursor_local = _next_window_start_local(next_day, sched)
+                batch_pos = 0
+        else:
+            while used_on_day.get(cursor_local.date(), 0) >= _get_day_cap(cursor_local.date()):
+                cursor_local = (cursor_local + timedelta(days=1)).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
                 batch_pos = 0
 
         slot_local = cursor_local + timedelta(seconds=batch_pos * 15)
@@ -181,7 +250,7 @@ def compute_safe_schedule_plan(
                 hour=sched["hour_start"], minute=0, second=0, microsecond=0
             )
             cursor_local = _next_window_start_local(next_day, sched)
-            while used_on_day.get(cursor_local.date(), 0) >= daily_cap:
+            while used_on_day.get(cursor_local.date(), 0) >= _get_day_cap(cursor_local.date()):
                 next_day = (cursor_local + timedelta(days=1)).replace(
                     hour=sched["hour_start"], minute=0, second=0, microsecond=0
                 )
@@ -194,7 +263,7 @@ def compute_safe_schedule_plan(
         used_on_day[cursor_local.date()] = used_on_day.get(cursor_local.date(), 0) + 1
 
         batch_pos += 1
-        if batch_pos >= safe_batch:
+        if batch_pos >= hourly_cap:
             batch_pos = 0
             cursor_local = cursor_local + timedelta(minutes=batch_gap_minutes)
 
@@ -205,9 +274,9 @@ def compute_safe_schedule_plan(
     elif active_days <= 1:
         total_mins = max(1, int((last_local - now_local).total_seconds() // 60))
         hrs, rem_m = divmod(total_mins, 60)
-        duration_label = f"~{hrs}h {rem_m}m today" if hrs else f"~{rem_m} min today"
+        duration_label = f"~{hrs}h {rem_m}m today (max {hourly_cap}/hr)" if hrs else f"~{rem_m} min today"
     else:
-        duration_label = f"~{active_days} office days (max {daily_cap}/day, {safe_batch} per {batch_gap_minutes}m)"
+        duration_label = f"~{active_days} days (limit {daily_cap}/day today, max {hourly_cap}/hr)"
 
     office_hours_label = (
         f"{sched['hour_start']:02d}:00–{sched['hour_end']:02d}:00 {sched['timezone']}"
@@ -221,7 +290,13 @@ def compute_safe_schedule_plan(
         "immediate_count": immediate_count,
         "queued_count": queued_count,
         "daily_cap": daily_cap,
-        "safe_batch_size": safe_batch,
+        "max_daily_cap": max_cap,
+        "hourly_cap": hourly_cap,
+        "sent_today": sent_today,
+        "sent_last_hour": sent_last_hour,
+        "remaining_today": remaining_today,
+        "remaining_this_hour": remaining_this_hour,
+        "safe_batch_size": hourly_cap,
         "in_office_hours_now": in_window_now,
         "office_hours_label": office_hours_label,
         "estimated_days": active_days,

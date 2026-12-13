@@ -24,6 +24,8 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("scheduled_sends", "sent_subject", "TEXT"),
     ("users", "google_refresh_token", "VARCHAR(512)"),
     ("users", "google_access_token", "VARCHAR(1024)"),
+    ("users", "daily_limit", "INTEGER NOT NULL DEFAULT 20"),
+    ("users", "limit_last_evaluated_date", "VARCHAR(16)"),
 ]
 
 

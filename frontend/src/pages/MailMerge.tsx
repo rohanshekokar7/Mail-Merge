@@ -2929,12 +2929,15 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                                   ? `${scheduleEstimate.immediate_count} now, `
                                   : ''}
                                 <strong>{scheduleEstimate.queued_count}</strong> in office hours (
-                                {scheduleEstimate.office_hours_label}, max{' '}
-                                {scheduleEstimate.daily_cap}/day)
+                                {scheduleEstimate.office_hours_label}, matured quota{' '}
+                                {scheduleEstimate.daily_cap}/{scheduleEstimate.max_daily_cap ?? 300}/day, max{' '}
+                                {scheduleEstimate.hourly_cap ?? 25}/hr)
                               </>
                             ) : (
                               <>
-                                All {scheduleEstimate.immediate_count} send now (5-12s human pacing)
+                                All {scheduleEstimate.immediate_count} send now (5-12s pacing, quota{' '}
+                                {scheduleEstimate.daily_cap}/{scheduleEstimate.max_daily_cap ?? 300}/day, max{' '}
+                                {scheduleEstimate.hourly_cap ?? 25}/hr)
                               </>
                             )}
                           </span>

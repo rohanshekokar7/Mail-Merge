@@ -128,6 +128,10 @@ class User(Base):
     google_refresh_token: Mapped[Optional[str]] = mapped_column(String(512))
     google_access_token: Mapped[Optional[str]] = mapped_column(String(1024))
 
+    # Account Maturing (starts at 20/day -> +10/day unused or +20/day if daily limit hit -> max 300/day)
+    daily_limit: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    limit_last_evaluated_date: Mapped[Optional[str]] = mapped_column(String(16))
+
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 

@@ -18,6 +18,7 @@ from ..auth_utils import (
     hash_password,
     get_current_admin,
 )
+from ..maturing import evaluate_user_maturity
 
 logger = logging.getLogger("app")
 
@@ -134,6 +135,7 @@ def list_admin_users(
             )
             or 0
         )
+        d_lim = evaluate_user_maturity(db, u, commit=False)
         results.append({
             "id": u.id,
             "email": u.email,
@@ -145,6 +147,7 @@ def list_admin_users(
             "smtp_port": u.smtp_port,
             "smtp_username": u.smtp_username or u.email,
             "smtp_password_set": bool(u.smtp_password),
+            "daily_limit": d_lim,
             "campaigns_count": camp_count,
             "mails_sent": mails_sent,
             "mails_pending": mails_pending,
@@ -154,6 +157,7 @@ def list_admin_users(
             "created_at": u.created_at.isoformat() if u.created_at else "",
             "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
         })
+    db.commit()
     return results
 
 

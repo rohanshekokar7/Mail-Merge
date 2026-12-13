@@ -455,6 +455,12 @@ export interface MailMergeScheduleEstimate {
   immediate_count: number;
   queued_count: number;
   daily_cap: number;
+  max_daily_cap?: number;
+  hourly_cap?: number;
+  sent_today?: number;
+  sent_last_hour?: number;
+  remaining_today?: number;
+  remaining_this_hour?: number;
   safe_batch_size: number;
   in_office_hours_now: boolean;
   office_hours_label: string;
@@ -462,6 +468,28 @@ export interface MailMergeScheduleEstimate {
   estimated_completion_at: string | null;
   estimated_completion_label: string | null;
   estimated_duration_label: string;
+}
+
+export interface AccountMaturityStatus {
+  daily_limit: number;
+  initial_limit: number;
+  max_daily_limit: number;
+  passive_daily_increment: number;
+  active_daily_increment: number;
+  sent_today: number;
+  remaining_today: number;
+  hourly_limit: number;
+  sent_last_hour: number;
+  remaining_this_hour: number;
+  hit_daily_limit_today: boolean;
+  next_increment: number;
+  projected_tomorrow_limit: number;
+  tomorrow_if_passive: number;
+  tomorrow_if_active: number;
+  maturity_pct: number;
+  is_fully_matured: boolean;
+  account_age_days: number;
+  timezone: string;
 }
 
 export interface RecipientVerificationItem {
@@ -531,6 +559,7 @@ export interface User {
   smtp_username?: string | null;
   smtp_password_set: boolean;
   google_connected?: boolean;
+  daily_limit?: number;
   created_at: string;
   last_login_at?: string | null;
 }

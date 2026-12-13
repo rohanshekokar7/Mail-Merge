@@ -32,6 +32,7 @@ import type {
   MailMergeDraftItem,
   MailMergeDraftPayload,
   InboxReplyItem,
+  AccountMaturityStatus,
 } from './types';
 
 // Empty baseURL = same-origin relative paths. In dev, Vite's /api + /t
@@ -429,6 +430,9 @@ export const registerUser = (body: {
 
 export const getMyProfile = () =>
   http.get<User>('/api/auth/me').then((r) => r.data);
+
+export const getMyMaturity = () =>
+  http.get<AccountMaturityStatus>('/api/auth/maturity').then((r) => r.data);
 
 export const updateMyProfile = (body: {
   name?: string;

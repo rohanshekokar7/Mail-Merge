@@ -847,11 +847,11 @@ def execute_mail_merge(
 
     db.commit()
 
-    # 5. Safe sending: cap immediate burst to 25 (and remaining daily cap),
+    # 5. Safe sending: cap immediate burst to <=25/hr and user's matured daily quota,
     #    and schedule remaining emails into exact office-hours slots.
     immediate_ids: list[int] = []
     queued_ids: list[int] = []
-    plan = compute_safe_schedule_plan(db, len(send_ids), sent_today=_sends_today(db))
+    plan = compute_safe_schedule_plan(db, len(send_ids), user=current_user)
 
     if payload.send_mode == "immediate" and send_ids:
         immediate_limit = plan["immediate_count"]
@@ -895,9 +895,9 @@ def execute_mail_merge(
 def estimate_mail_merge_schedule(
     count: int = 0,
     db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
 ):
-    sent_today = _sends_today(db)
-    plan = compute_safe_schedule_plan(db, max(0, count), sent_today=sent_today)
+    plan = compute_safe_schedule_plan(db, max(0, count), user=current_user)
     plan.pop("scheduled_slots_utc", None)
     return plan
 

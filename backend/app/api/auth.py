@@ -30,6 +30,7 @@ from ..gmail.oauth import (
     exchange_google_code,
 )
 from ..gmail.send import send_email
+from ..maturing import evaluate_user_maturity, get_user_maturity_status
 
 logger = logging.getLogger("app")
 
@@ -88,6 +89,7 @@ def _serialize_user(user: User) -> dict:
         "smtp_username": user.smtp_username or user.email,
         "smtp_password_set": bool(user.smtp_password),
         "google_connected": bool(user.google_refresh_token),
+        "daily_limit": int(user.daily_limit or settings.MATURITY_INITIAL_CAP),
         "created_at": user.created_at.isoformat() if user.created_at else "",
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
     }
@@ -164,8 +166,21 @@ def login_user(payload: UserLoginRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/me")
-def get_my_profile(current_user: User = Depends(get_current_user)):
+def get_my_profile(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    evaluate_user_maturity(db, current_user)
     return _serialize_user(current_user)
+
+
+@router.get("/maturity")
+def get_my_maturity(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return live account maturing quota (20 -> +10/+20 -> 300/day) and hourly 25/hr status."""
+    return get_user_maturity_status(db, current_user)
 
 
 @router.patch("/me")

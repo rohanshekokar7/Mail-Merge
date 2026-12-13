@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import {
   getEmailStatus,
+  getMyMaturity,
   getSettings,
   putSettings,
   sendTestEmail,
@@ -11,7 +12,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import Spinner from '../components/Spinner';
 import SignatureEditor from '../components/SignatureEditor';
-import type { EmailStatus, Settings as SettingsType } from '../types';
+import type { AccountMaturityStatus, EmailStatus, Settings as SettingsType } from '../types';
 
 interface EmailSignature {
   id: string;
@@ -50,6 +51,12 @@ export default function Settings() {
   const { data: emailStatus } = useQuery<EmailStatus>({
     queryKey: ['email-status'],
     queryFn: getEmailStatus,
+    refetchInterval: 30000,
+  });
+
+  const { data: maturity } = useQuery<AccountMaturityStatus>({
+    queryKey: ['account-maturity'],
+    queryFn: getMyMaturity,
     refetchInterval: 30000,
   });
 
@@ -294,9 +301,88 @@ export default function Settings() {
       <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm">
         <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">Settings</h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Manage your email signatures, sender display identity, and connected Gmail account
+          Manage your email signatures, sender display identity, account maturing warmup quota, and connected Gmail account
         </p>
       </div>
+
+      {/* Account Maturing & Safe Sending Quota Card */}
+      {maturity && (
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Account Maturing &amp; Safe Sending Quota
+                </h2>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                    maturity.is_fully_matured
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-blue-50 text-[#0b57d0] border border-blue-200'
+                  }`}
+                >
+                  {maturity.is_fully_matured
+                    ? 'Fully Matured (300/day)'
+                    : `Day ${maturity.account_age_days} Warmup (${maturity.daily_limit}/${maturity.max_daily_limit})`}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                New accounts start at {maturity.initial_limit} mails/day and mature automatically (+
+                {maturity.passive_daily_increment}/day passive, +{maturity.active_daily_increment}/day when hitting your daily cap) up to{' '}
+                {maturity.max_daily_limit}/day, capped at {maturity.hourly_limit} mails/hour for inbox safety.
+              </p>
+            </div>
+            <div className="text-left sm:text-right shrink-0">
+              <div className="text-lg font-bold text-slate-900 tabular-nums">
+                {maturity.sent_today} / {maturity.daily_limit}{' '}
+                <span className="text-xs font-medium text-slate-500">sent today</span>
+              </div>
+              <div className="text-[11px] text-slate-500 tabular-nums">
+                {maturity.sent_last_hour} / {maturity.hourly_limit} sent in last 60 min
+              </div>
+            </div>
+          </div>
+
+          <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#0b57d0] rounded-full transition-all duration-500"
+              style={{ width: `${Math.min(100, Math.max(4, maturity.maturity_pct))}%` }}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-500">Today&apos;s Max Limit</div>
+              <div className="font-bold text-slate-900 mt-0.5 tabular-nums">
+                {maturity.daily_limit} mails/day
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-500">Remaining Today</div>
+              <div className="font-bold text-emerald-700 mt-0.5 tabular-nums">
+                {maturity.remaining_today} mails
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-500">Safe Hourly Budget</div>
+              <div className="font-bold text-slate-900 mt-0.5 tabular-nums">
+                {maturity.remaining_this_hour} / {maturity.hourly_limit} this hr
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-500">Tomorrow&apos;s Limit</div>
+              <div className="font-bold text-[#0b57d0] mt-0.5 tabular-nums">
+                {maturity.projected_tomorrow_limit} mails/day
+                {!maturity.is_fully_matured && (
+                  <span className="text-[10px] font-normal text-slate-500 ml-1">
+                    (+{maturity.next_increment})
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
       {/* Gmail-Style Signature Settings */}

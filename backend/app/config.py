@@ -26,7 +26,15 @@ class Settings(BaseSettings):
     SENDER_EMAIL: Optional[str] = None
     SENDER_NAME: str = "Me"
 
-    DAILY_SEND_CAP: int = 100
+    DAILY_SEND_CAP: int = 300
+    HOURLY_SEND_CAP: int = 25
+    MATURITY_INITIAL_CAP: int = 20
+    MATURITY_PASSIVE_INCREMENT: int = 10
+    MATURITY_ACTIVE_INCREMENT: int = 20
+    MATURITY_MAX_CAP: int = 300
+    REDIS_URL: str = "redis://localhost:6379/0"
+    DKIM_SELECTOR: str = "google"
+    DISABLE_EMBEDDED_SCHEDULER: bool = False
     TRACKING_SECRET: str = "change-me"
     UNSUBSCRIBE_KEYWORD: str = "unsubscribe"
 
