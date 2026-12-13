@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import Template, Contact, ScheduledSend, TrackingToken, TokenKind
+from ..settings_store import resolve_base_url
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent.parent / "templates"
@@ -123,7 +124,7 @@ def render_email(
     ctx = _context(contact)
     subject = _render_subject(template, ctx)
     body = _render_body(template, ctx)
-    base = settings.BASE_URL.rstrip("/")
+    base = resolve_base_url(db)
     fmt = _template_format(template)
     if fmt == "plaintext":
         return subject, _instrument_plaintext(db, body, send, base), "plaintext"

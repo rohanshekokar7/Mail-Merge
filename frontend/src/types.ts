@@ -292,9 +292,51 @@ export interface Settings {
   imap_password_set?: boolean;
   // App settings
   base_url?: string;
+  effective_base_url?: string;
+  dkim_selector?: string;
+  effective_dkim_selector?: string;
   daily_send_cap?: number | string;
   unsubscribe_keyword?: string;
   [key: string]: unknown;
+}
+
+export interface DomainDeliverabilityHealth {
+  domain: string;
+  overall_status: 'pass' | 'warn' | 'fail';
+  spf: {
+    status: 'pass' | 'warn' | 'fail';
+    record: string | null;
+    detail: string;
+    recommended?: string | null;
+  };
+  dkim: {
+    status: 'pass' | 'warn' | 'fail';
+    selector: string | null;
+    key_bits: number | null;
+    record: string | null;
+    detail: string;
+    recommended_host?: string | null;
+  };
+  dmarc: {
+    status: 'pass' | 'warn' | 'fail';
+    policy: string | null;
+    record: string | null;
+    detail: string;
+    recommended_host?: string | null;
+    recommended?: string | null;
+  };
+  tracking_alignment: {
+    status: 'pass' | 'warn' | 'fail';
+    base_url: string;
+    base_host: string;
+    sender_domain: string;
+    is_custom_domain: boolean;
+    is_https: boolean;
+    is_localhost: boolean;
+    domain_aligned: boolean;
+    recommended_base_url: string;
+    detail: string;
+  };
 }
 
 export interface MailMergeRecipient {

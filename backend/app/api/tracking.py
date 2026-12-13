@@ -58,7 +58,7 @@ def open_footer(token: str, db: Session = Depends(get_db)):
     Plaintext can't render a 1x1 pixel, so the only way to detect opens is to
     inject a 'view this email online' link that pings here on click.
     """
-    from ..config import settings as _settings
+    from ..settings_store import resolve_base_url
 
     tt = db.scalar(select(TrackingToken).where(TrackingToken.token == token, TrackingToken.kind == TokenKind.open))
     if tt:
@@ -83,7 +83,7 @@ def open_footer(token: str, db: Session = Depends(get_db)):
                 auto_advance_on_event(db, contact, EventType.opened, enrollment=enrollment)
             db.commit()
 
-    target = tt.url if (tt and tt.url) else _settings.BASE_URL
+    target = tt.url if (tt and tt.url) else resolve_base_url(db)
     return RedirectResponse(url=target, status_code=302)
 
 

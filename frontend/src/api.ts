@@ -33,6 +33,7 @@ import type {
   MailMergeDraftPayload,
   InboxReplyItem,
   AccountMaturityStatus,
+  DomainDeliverabilityHealth,
 } from './types';
 
 // Empty baseURL = same-origin relative paths. In dev, Vite's /api + /t
@@ -344,6 +345,15 @@ export const getSettings = () =>
 
 export const putSettings = (body: Record<string, unknown>) =>
   http.put<Record<string, unknown>>('/api/settings', body).then((r) => r.data);
+
+export const getDomainHealth = (params?: {
+  domain?: string;
+  base_url?: string;
+  dkim_selector?: string;
+}) =>
+  http
+    .get<DomainDeliverabilityHealth>('/api/settings/domain-health', { params })
+    .then((r) => r.data);
 
 // Mail Merge (Streak-style)
 export const listMailMergeDrafts = () =>

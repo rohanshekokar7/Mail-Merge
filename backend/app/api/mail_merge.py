@@ -31,7 +31,7 @@ from ..gmail.replies import poll_replies_if_stale
 from ..campaigns.scheduler import blast_pending_sends, send_one_now, _sends_today
 from ..campaigns.enroll import _jittered_send_at
 from ..campaigns.window import compute_safe_schedule_plan
-from ..settings_store import resolve_daily_send_cap
+from ..settings_store import resolve_base_url, resolve_daily_send_cap
 from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
 from ..deliverability import verify_recipients_list, analyze_spam_risk, verify_single_email
 
@@ -576,9 +576,19 @@ class AnalyzeSpamPayload(BaseModel):
 
 
 @router.post("/analyze-spam")
-def analyze_spam_endpoint(payload: AnalyzeSpamPayload):
-    """Analyze subject and body for spam keywords, all-caps, and missing unsubscribe headers."""
-    return analyze_spam_risk(payload.subject, payload.body)
+def analyze_spam_endpoint(
+    payload: AnalyzeSpamPayload,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Analyze subject and body for spam keywords, all-caps, missing unsubscribe, and HTTPS/domain alignment."""
+    creds = resolve_user_sending_creds(db, current_user)
+    return analyze_spam_risk(
+        payload.subject,
+        payload.body,
+        sender_email=creds.get("sender_email"),
+        base_url=resolve_base_url(db),
+    )
 
 
 class AttachmentItem(BaseModel):

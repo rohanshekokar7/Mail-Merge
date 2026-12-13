@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import {
+  getDomainHealth,
   getEmailStatus,
   getMyMaturity,
   getSettings,
@@ -12,7 +13,12 @@ import {
 import { useAuth } from '../context/AuthContext';
 import Spinner from '../components/Spinner';
 import SignatureEditor from '../components/SignatureEditor';
-import type { AccountMaturityStatus, EmailStatus, Settings as SettingsType } from '../types';
+import type {
+  AccountMaturityStatus,
+  DomainDeliverabilityHealth,
+  EmailStatus,
+  Settings as SettingsType,
+} from '../types';
 
 interface EmailSignature {
   id: string;
@@ -62,6 +68,10 @@ export default function Settings() {
 
   const [senderName, setSenderName] = useState<string>('');
   const [appPassword, setAppPassword] = useState<string>('');
+  const [baseUrlInput, setBaseUrlInput] = useState<string>('');
+  const [dkimSelectorInput, setDkimSelectorInput] = useState<string>('google');
+  const [probeDomainInput, setProbeDomainInput] = useState<string>('');
+  const [dnsSavedMsg, setDnsSavedMsg] = useState<string | null>(null);
   const [credSavedMsg, setCredSavedMsg] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<EmailStatus | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
@@ -110,8 +120,49 @@ export default function Settings() {
     if (settings) {
       setSenderName(settings.sender_name ? String(settings.sender_name) : user?.sender_name || user?.name || '');
       setAppPassword(settings.smtp_password ? String(settings.smtp_password) : '');
+      setBaseUrlInput(
+        String(settings.base_url || settings.effective_base_url || ''),
+      );
+      setDkimSelectorInput(
+        String(settings.dkim_selector || settings.effective_dkim_selector || 'google'),
+      );
+    }
+    if (user?.email && !probeDomainInput) {
+      const dom = user.email.includes('@') ? user.email.split('@')[1] : user.email;
+      setProbeDomainInput(dom);
     }
   }, [settings, user]);
+
+  const {
+    data: domainHealth,
+    isFetching: isCheckingDns,
+    refetch: refetchDomainHealth,
+  } = useQuery<DomainDeliverabilityHealth>({
+    queryKey: ['domain-health', probeDomainInput, baseUrlInput, dkimSelectorInput],
+    queryFn: () =>
+      getDomainHealth({
+        domain: probeDomainInput.trim() || undefined,
+        base_url: baseUrlInput.trim() || undefined,
+        dkim_selector: dkimSelectorInput.trim() || undefined,
+      }),
+    enabled: Boolean(settings),
+  });
+
+  const saveDomainSettings = useMutation({
+    mutationFn: async () => {
+      await putSettings({
+        base_url: baseUrlInput.trim(),
+        dkim_selector: dkimSelectorInput.trim() || 'google',
+      });
+    },
+    onSuccess: () => {
+      setDnsSavedMsg('Saved');
+      queryClient.invalidateQueries({ queryKey: ['settings'] });
+      refetchDomainHealth();
+      setTimeout(() => setDnsSavedMsg(null), 2500);
+    },
+    onError: () => setDnsSavedMsg('Failed to save'),
+  });
 
   const persistSignatures = (next: EmailSignature[]) => {
     setSignatures(next);
@@ -707,6 +758,233 @@ export default function Settings() {
           </div>
         )}
       </div>
+      </div>
+
+      {/* Operational DNS (SPF, 2048-bit DKIM, DMARC) & HTTPS Tracking BASE_URL Alignment */}
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Custom Domain DNS &amp; HTTPS Tracking Alignment
+              </h2>
+              {domainHealth && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase ${
+                    domainHealth.overall_status === 'pass'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : domainHealth.overall_status === 'warn'
+                        ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                  }`}
+                >
+                  {domainHealth.overall_status === 'pass'
+                    ? 'All Checks Passed'
+                    : domainHealth.overall_status === 'warn'
+                      ? 'Action Recommended'
+                      : 'Configuration Needed'}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              When sending from a custom domain (e.g. <code className="bg-slate-100 px-1 rounded">@ecell-iitkgp.org</code>), ensure SPF, 2048-bit DKIM, and DMARC (<code className="bg-slate-100 px-1 rounded">v=DMARC1; p=quarantine;</code> or <code className="bg-slate-100 px-1 rounded">reject</code>) TXT records are published, and set an HTTPS <code className="bg-slate-100 px-1 rounded">BASE_URL</code> matching your domain so open/click/unsubscribe URLs align.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isCheckingDns}
+            onClick={() => refetchDomainHealth()}
+            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer self-start sm:self-auto shrink-0"
+          >
+            {isCheckingDns ? 'Checking DNS...' : 'Verify Live DNS'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Domain to Audit
+            </label>
+            <input
+              type="text"
+              value={probeDomainInput}
+              onChange={(e) => setProbeDomainInput(e.target.value)}
+              placeholder="ecell-iitkgp.org"
+              className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#0b57d0]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Public HTTPS Tracking BASE_URL
+            </label>
+            <input
+              type="url"
+              value={baseUrlInput}
+              onChange={(e) => setBaseUrlInput(e.target.value)}
+              placeholder="https://mail.ecell-iitkgp.org"
+              className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#0b57d0]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              DKIM Selector
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={dkimSelectorInput}
+                onChange={(e) => setDkimSelectorInput(e.target.value)}
+                placeholder="google"
+                className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-[#0b57d0]"
+              />
+              <button
+                type="button"
+                disabled={saveDomainSettings.isPending}
+                onClick={() => saveDomainSettings.mutate()}
+                className="px-3 py-1.5 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold rounded-lg cursor-pointer shrink-0"
+              >
+                {saveDomainSettings.isPending ? 'Saving...' : 'Save URL'}
+              </button>
+              {dnsSavedMsg && (
+                <span className="text-xs font-medium text-emerald-600">{dnsSavedMsg}</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {domainHealth && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-1">
+            {/* SPF */}
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">1. SPF TXT Record</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    domainHealth.spf.status === 'pass'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : domainHealth.spf.status === 'warn'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  {domainHealth.spf.status}
+                </span>
+              </div>
+              <p className="text-slate-600">{domainHealth.spf.detail}</p>
+              {domainHealth.spf.record && (
+                <code className="block p-2 rounded bg-white border border-slate-200 text-[11px] text-slate-800 break-all">
+                  {domainHealth.spf.record}
+                </code>
+              )}
+              {domainHealth.spf.recommended && (
+                <div className="text-[11px] text-slate-600">
+                  Recommended TXT on <code className="font-mono">@</code>:{' '}
+                  <code className="bg-white px-1.5 py-0.5 border border-slate-200 rounded break-all">
+                    {domainHealth.spf.recommended}
+                  </code>
+                </div>
+              )}
+            </div>
+
+            {/* DKIM */}
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">
+                  2. 2048-bit DKIM Public Key
+                  {domainHealth.dkim.key_bits ? ` (${domainHealth.dkim.key_bits}-bit)` : ''}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    domainHealth.dkim.status === 'pass'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : domainHealth.dkim.status === 'warn'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  {domainHealth.dkim.status}
+                </span>
+              </div>
+              <p className="text-slate-600">{domainHealth.dkim.detail}</p>
+              {domainHealth.dkim.record && (
+                <code className="block p-2 rounded bg-white border border-slate-200 text-[11px] text-slate-800 break-all">
+                  {domainHealth.dkim.record}
+                </code>
+              )}
+              {domainHealth.dkim.recommended_host && (
+                <div className="text-[11px] text-slate-600">
+                  Publish 2048-bit key at:{' '}
+                  <code className="bg-white px-1.5 py-0.5 border border-slate-200 rounded break-all">
+                    {domainHealth.dkim.recommended_host}
+                  </code>
+                </div>
+              )}
+            </div>
+
+            {/* DMARC */}
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">
+                  3. DMARC Policy (p=quarantine / reject)
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    domainHealth.dmarc.status === 'pass'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : domainHealth.dmarc.status === 'warn'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  {domainHealth.dmarc.status}
+                </span>
+              </div>
+              <p className="text-slate-600">{domainHealth.dmarc.detail}</p>
+              {domainHealth.dmarc.record && (
+                <code className="block p-2 rounded bg-white border border-slate-200 text-[11px] text-slate-800 break-all">
+                  {domainHealth.dmarc.record}
+                </code>
+              )}
+              {domainHealth.dmarc.recommended && (
+                <div className="text-[11px] text-slate-600">
+                  Publish TXT at <code className="font-mono">{domainHealth.dmarc.recommended_host}</code>:{' '}
+                  <code className="bg-white px-1.5 py-0.5 border border-slate-200 rounded break-all">
+                    {domainHealth.dmarc.recommended}
+                  </code>
+                </div>
+              )}
+            </div>
+
+            {/* HTTPS & Tracking Domain Alignment */}
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900">
+                  4. HTTPS &amp; Sender-Tracking Domain Alignment
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    domainHealth.tracking_alignment.status === 'pass'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : domainHealth.tracking_alignment.status === 'warn'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  {domainHealth.tracking_alignment.status}
+                </span>
+              </div>
+              <p className="text-slate-600">{domainHealth.tracking_alignment.detail}</p>
+              {!domainHealth.tracking_alignment.domain_aligned && (
+                <div className="text-[11px] text-slate-600">
+                  Recommended <code className="font-mono">BASE_URL</code>:{' '}
+                  <code className="bg-white px-1.5 py-0.5 border border-slate-200 rounded">
+                    {domainHealth.tracking_alignment.recommended_base_url}
+                  </code>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

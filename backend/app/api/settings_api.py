@@ -1,18 +1,22 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
 from ..db import get_db
-from ..models import Setting
+from ..deliverability import verify_sender_domain_dns
+from ..models import Setting, User
 from ..settings_store import (
     PASSWORD_KEYS,
     MASK,
     mask_password,
     db_password_is_set,
+    resolve_base_url,
+    resolve_dkim_selector,
 )
 
 
@@ -36,6 +40,8 @@ def _serialize(db: Session) -> dict[str, Any]:
     # the "(saved)" hint even when the password is sourced from env.
     out["smtp_password_set"] = db_password_is_set(db, "smtp_password")
     out["imap_password_set"] = db_password_is_set(db, "imap_password")
+    out["effective_base_url"] = resolve_base_url(db)
+    out["effective_dkim_selector"] = resolve_dkim_selector(db)
     return out
 
 
@@ -48,7 +54,12 @@ def list_settings(db: Session = Depends(get_db)):
 def update_settings(payload: dict[str, Any], db: Session = Depends(get_db)):
     for key, value in payload.items():
         # Never let derived/read-only fields be written.
-        if key in ("smtp_password_set", "imap_password_set"):
+        if key in (
+            "smtp_password_set",
+            "imap_password_set",
+            "effective_base_url",
+            "effective_dkim_selector",
+        ):
             continue
 
         if key in PASSWORD_KEYS:
@@ -75,3 +86,23 @@ def _upsert(db: Session, key: str, value: Any) -> None:
         db.add(Setting(key=key, value=value))
     else:
         row.value = value
+
+
+@router.get("/domain-health")
+def check_domain_deliverability_health(
+    domain: Optional[str] = Query(None),
+    base_url: Optional[str] = Query(None),
+    dkim_selector: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Audit SPF, 2048-bit DKIM, DMARC (p=quarantine/reject), and HTTPS BASE_URL domain alignment."""
+    creds = resolve_user_sending_creds(db, current_user)
+    target_sender = (domain or "").strip() or creds.get("sender_email") or "outreach@ecell-iitkgp.org"
+    effective_base = (base_url or "").strip().rstrip("/") or resolve_base_url(db)
+    effective_selector = (dkim_selector or "").strip() or resolve_dkim_selector(db)
+    return verify_sender_domain_dns(
+        sender_email=target_sender,
+        base_url=effective_base,
+        dkim_selector=effective_selector,
+    )

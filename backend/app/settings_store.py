@@ -171,6 +171,41 @@ def resolve_daily_send_cap(db: Optional[Session] = None) -> int:
             db.close()
 
 
+def resolve_base_url(db: Optional[Session] = None) -> str:
+    """Effective public BASE_URL for tracking pixels, click redirects, and RFC 8058 unsubscribe.
+
+    Reads DB `base_url` override first, falling back to `BASE_URL` env / config.
+    """
+    from .config import settings as cfg
+
+    own = db is None
+    if own:
+        from .db import SessionLocal
+        db = SessionLocal()
+    try:
+        raw = get_credential(db, "base_url") or cfg.BASE_URL
+        return (raw or "http://localhost:8000").strip().rstrip("/")
+    finally:
+        if own:
+            db.close()
+
+
+def resolve_dkim_selector(db: Optional[Session] = None) -> str:
+    """Preferred DKIM selector configured in Settings / env (`DKIM_SELECTOR`)."""
+    from .config import settings as cfg
+
+    own = db is None
+    if own:
+        from .db import SessionLocal
+        db = SessionLocal()
+    try:
+        raw = get_credential(db, "dkim_selector") or cfg.DKIM_SELECTOR
+        return (raw or "google").strip()
+    finally:
+        if own:
+            db.close()
+
+
 def resolve_email_creds(db: Optional[Session]) -> dict:
     """Resolve effective SMTP/IMAP settings combining DB + env fallback.
 
