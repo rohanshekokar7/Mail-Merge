@@ -366,6 +366,71 @@ export interface MailMergeExecuteRequest {
   cc?: string;
   bcc?: string;
   attachments?: MailMergeAttachment[];
+  draft_id?: number | null;
+}
+
+export interface MailMergeDraftPayload {
+  subject: string;
+  body: string;
+  cc?: string | null;
+  bcc?: string | null;
+  source_name?: string | null;
+  sheet_url?: string | null;
+  headers?: string[];
+  recipients?: Array<{
+    email: string;
+    name: string;
+    custom_fields: Record<string, string>;
+  }>;
+  available_tags?: string[];
+  attachments?: Array<{
+    filename: string;
+    content_type: string;
+    content_b64: string;
+    size?: number;
+  }> | null;
+}
+
+export interface MailMergeDraftItem {
+  id: number;
+  user_id?: number | null;
+  subject: string;
+  snippet: string;
+  body: string;
+  cc?: string | null;
+  bcc?: string | null;
+  source_name?: string | null;
+  sheet_url?: string | null;
+  headers: string[];
+  available_tags: string[];
+  recipients_count: number;
+  attachments_count: number;
+  recipients: Array<{
+    email: string;
+    name: string;
+    custom_fields: Record<string, string>;
+  }>;
+  attachments: Array<{
+    filename: string;
+    content_type: string;
+    content_b64: string;
+    size?: number;
+  }>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InboxReplyItem {
+  event_id: number;
+  contact_id: number;
+  contact_email: string;
+  contact_name?: string | null;
+  campaign_id?: number | null;
+  campaign_name?: string | null;
+  enrollment_id?: number | null;
+  subject: string;
+  snippet: string;
+  created_at: string;
 }
 
 export interface MailMergeExecuteResponse {

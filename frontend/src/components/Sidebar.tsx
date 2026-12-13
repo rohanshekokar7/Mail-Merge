@@ -2,7 +2,12 @@ import { useMemo, useEffect, useState } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
-import { listCampaigns } from '../api';
+import { listCampaigns, listInboxReplies, listMailMergeDrafts } from '../api';
+import {
+  buildMailboxCollections,
+  readStringListStorage,
+  type MailboxFolderKey,
+} from '../utils/mailboxes';
 
 interface SidebarProps {
   collapsed?: boolean;
@@ -18,7 +23,7 @@ interface NavItem {
 }
 
 const mailFolders: {
-  folder: string;
+  folder: Exclude<MailboxFolderKey, 'all'>;
   label: string;
   icon: (props: { className?: string }) => JSX.Element;
 }[] = [
@@ -153,9 +158,21 @@ export default function Sidebar({ collapsed = false, onNavigate }: SidebarProps)
   const location = useLocation();
   const currentFolder = new URLSearchParams(location.search).get('folder');
 
-  const { data: campaigns } = useQuery({
+  const { data: campaigns = [] } = useQuery({
     queryKey: ['campaigns'],
     queryFn: listCampaigns,
+    staleTime: 10000,
+  });
+
+  const { data: drafts = [] } = useQuery({
+    queryKey: ['mail-merge-drafts'],
+    queryFn: listMailMergeDrafts,
+    staleTime: 5000,
+  });
+
+  const { data: replies = [] } = useQuery({
+    queryKey: ['mail-merge-inbox'],
+    queryFn: listInboxReplies,
     staleTime: 15000,
   });
 
@@ -167,32 +184,29 @@ export default function Sidebar({ collapsed = false, onNavigate }: SidebarProps)
   }, []);
 
   const folderCounts = useMemo(() => {
-    const list = campaigns || [];
-    let starred: string[] = [];
-    let trashed: string[] = [];
-    let hasLocalDraft = false;
-    try {
-      starred = JSON.parse(localStorage.getItem('mailmerge_starred_ids') || '[]');
-      trashed = JSON.parse(localStorage.getItem('mailmerge_trashed_ids') || '[]');
-      const draftRaw = localStorage.getItem('mailmerge_unsent_draft');
-      if (draftRaw) {
-        const parsed = JSON.parse(draftRaw);
-        hasLocalDraft = Boolean(parsed?.subject?.trim() || parsed?.recipientsCount > 0);
-      }
-    } catch {
-      // ignore
-    }
-    const activeList = list.filter((c) => !trashed.includes(String(c.id)));
+    const starredIds = readStringListStorage('mailmerge_starred_ids');
+    const trashedIds = readStringListStorage('mailmerge_trashed_ids');
+    const dismissedReplies = readStringListStorage('mailmerge_dismissed_reply_ids');
+
+    const collections = buildMailboxCollections({
+      campaigns,
+      drafts,
+      replies,
+      starredIds,
+      trashedIds,
+      permanentlyDismissedReplyKeys: dismissedReplies,
+    });
+
     return {
-      inbox: activeList.filter((c) => (c.summary?.replies ?? 0) > 0).length,
-      starred: activeList.filter((c) => starred.includes(String(c.id))).length,
-      sent: activeList.filter((c) => (c.summary?.sent ?? 0) > 0).length,
-      drafts: activeList.filter((c) => c.status === 'draft').length + (hasLocalDraft ? 1 : 0),
-      scheduled: activeList.filter((c) => (c.summary?.pending ?? 0) > 0).length,
-      spam: activeList.filter((c) => (c.summary?.bounces ?? 0) > 0).length,
-      trash: list.filter((c) => trashed.includes(String(c.id))).length,
+      inbox: collections.inbox.length,
+      starred: collections.starred.length,
+      sent: collections.sent.length,
+      drafts: collections.drafts.length,
+      scheduled: collections.scheduled.length,
+      spam: collections.spam.length,
+      trash: collections.trash.length,
     } as Record<string, number>;
-  }, [campaigns, storageVersion]);
+  }, [campaigns, drafts, replies, storageVersion]);
 
   return (
     <aside

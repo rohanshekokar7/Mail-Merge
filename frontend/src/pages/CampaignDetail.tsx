@@ -1,19 +1,23 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
+  enrollCampaign,
   getCampaign,
   getCampaignStats,
   getRecipientTimeline,
   listRecipients,
+  listTemplates,
+  patchCampaign,
   pauseCampaign,
+  putCampaignSteps,
   resumeCampaign,
   sendSafeBatchNow,
 } from '../api';
 import StatCard from '../components/StatCard';
 import Spinner from '../components/Spinner';
-import type { RecipientStage } from '../types';
-import { RECIPIENT_STAGES } from '../types';
+import type { CampaignDetail as CampaignDetailType, CampaignStep, RecipientStage, Stage } from '../types';
+import { RECIPIENT_STAGES, STAGES } from '../types';
 import { formatDateTime } from '../utils/date';
 
 function pct(v: number) {
@@ -346,6 +350,283 @@ function RecipientsSection({ campaignId }: { campaignId: number }) {
   );
 }
 
+function DraftCampaignBuilder({ campaign }: { campaign: CampaignDetailType }) {
+  const queryClient = useQueryClient();
+  const { data: templates = [] } = useQuery({
+    queryKey: ['templates'],
+    queryFn: listTemplates,
+  });
+
+  const [steps, setSteps] = useState<CampaignStep[]>(() =>
+    campaign.steps?.length
+      ? campaign.steps.map((s, i) => ({
+          order: i,
+          template_id: s.template_id,
+          day_offset: s.day_offset,
+        }))
+      : [],
+  );
+  const [enrollStage, setEnrollStage] = useState<Stage | ''>('');
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (campaign.steps?.length) {
+      setSteps(
+        campaign.steps.map((s, i) => ({
+          order: i,
+          template_id: s.template_id,
+          day_offset: s.day_offset,
+        })),
+      );
+    } else if (templates.length > 0 && steps.length === 0) {
+      setSteps([{ order: 0, template_id: templates[0].id, day_offset: 0 }]);
+    }
+  }, [campaign.steps, templates]);
+
+  const saveStepsMut = useMutation({
+    mutationFn: () =>
+      putCampaignSteps(
+        campaign.id,
+        steps.map((s, idx) => ({
+          order: idx,
+          template_id: Number(s.template_id),
+          day_offset: idx === 0 ? 0 : Math.max(1, Number(s.day_offset) || 1),
+        })),
+      ),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['campaign', campaign.id] });
+      setNotice({ kind: 'ok', text: 'Sequence steps saved.' });
+    },
+    onError: (err: any) => {
+      setNotice({
+        kind: 'err',
+        text: err?.response?.data?.detail || 'Failed to save steps.',
+      });
+    },
+  });
+
+  const enrollMut = useMutation({
+    mutationFn: () =>
+      enrollCampaign(campaign.id, {
+        filter: enrollStage ? { stage: enrollStage } : {},
+      }),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['campaign-stats', campaign.id] });
+      queryClient.invalidateQueries({ queryKey: ['campaign-recipients', campaign.id] });
+      queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      setNotice({
+        kind: 'ok',
+        text: `Enrolled ${res?.enrolled ?? ''} contacts into this campaign.`,
+      });
+    },
+    onError: (err: any) => {
+      setNotice({
+        kind: 'err',
+        text: err?.response?.data?.detail || 'No matching un-enrolled contacts found.',
+      });
+    },
+  });
+
+  const launchMut = useMutation({
+    mutationFn: async () => {
+      if (steps.length > 0) {
+        await putCampaignSteps(
+          campaign.id,
+          steps.map((s, idx) => ({
+            order: idx,
+            template_id: Number(s.template_id),
+            day_offset: idx === 0 ? 0 : Math.max(1, Number(s.day_offset) || 1),
+          })),
+        );
+      }
+      return patchCampaign(campaign.id, { status: 'active' });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['campaign', campaign.id] });
+      queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      queryClient.invalidateQueries({ queryKey: ['campaign-stats', campaign.id] });
+    },
+    onError: (err: any) => {
+      setNotice({
+        kind: 'err',
+        text: err?.response?.data?.detail || 'Failed to launch campaign.',
+      });
+    },
+  });
+
+  return (
+    <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            Draft Campaign Setup &amp; Launch
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Configure sequence email templates, enroll CRM contacts, and activate sending
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={launchMut.isPending || steps.length === 0}
+          onClick={() => launchMut.mutate()}
+          className="px-4 py-2 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] disabled:bg-slate-300 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
+        >
+          {launchMut.isPending ? 'Launching...' : 'Launch Campaign'}
+        </button>
+      </div>
+
+      {/* Step 1: Sequence Templates */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-slate-800">
+            1. Email Sequence Steps
+          </span>
+          {templates.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setSteps((prev) => [
+                  ...prev,
+                  {
+                    order: prev.length,
+                    template_id: templates[0].id,
+                    day_offset: prev.length === 0 ? 0 : 3,
+                  },
+                ])
+              }
+              className="text-xs font-semibold text-[#0b57d0] hover:underline cursor-pointer"
+            >
+              Add Follow-up Step
+            </button>
+          )}
+        </div>
+
+        {templates.length === 0 ? (
+          <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+            No saved templates available yet. Create a template in Templates first.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {steps.map((step, idx) => (
+              <div
+                key={idx}
+                className="flex flex-col sm:flex-row sm:items-center gap-2 bg-slate-50/80 border border-slate-200/80 rounded-lg p-2.5 text-xs"
+              >
+                <span className="font-semibold text-slate-700 w-16 shrink-0">
+                  Step {idx + 1}
+                </span>
+                <select
+                  value={step.template_id}
+                  onChange={(e) => {
+                    const tid = Number(e.target.value);
+                    setSteps((prev) =>
+                      prev.map((s, i) => (i === idx ? { ...s, template_id: tid } : s)),
+                    );
+                  }}
+                  className="flex-1 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-[#0b57d0]"
+                >
+                  {templates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.subject_template})
+                    </option>
+                  ))}
+                </select>
+
+                {idx === 0 ? (
+                  <span className="text-slate-500 px-2">Immediate / Day 0</span>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-500">Wait</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={step.day_offset}
+                      onChange={(e) => {
+                        const days = Math.max(1, Number(e.target.value) || 1);
+                        setSteps((prev) =>
+                          prev.map((s, i) =>
+                            i === idx ? { ...s, day_offset: days } : s,
+                          ),
+                        );
+                      }}
+                      className="w-16 px-2 py-1 bg-white border border-slate-200 rounded-lg text-center"
+                    />
+                    <span className="text-slate-500">days</span>
+                  </div>
+                )}
+
+                {steps.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSteps((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="text-rose-600 hover:underline text-xs px-1.5 cursor-pointer self-end sm:self-auto"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            ))}
+            <div>
+              <button
+                type="button"
+                disabled={saveStepsMut.isPending}
+                onClick={() => saveStepsMut.mutate()}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                {saveStepsMut.isPending ? 'Saving...' : 'Save Steps'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Step 2: Enroll Contacts */}
+      <div className="pt-3 border-t border-slate-100 space-y-2">
+        <span className="block text-xs font-semibold text-slate-800">
+          2. Enroll CRM Contacts
+        </span>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <select
+            value={enrollStage}
+            onChange={(e) => setEnrollStage(e.target.value as Stage | '')}
+            className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 capitalize focus:bg-white focus:outline-none focus:border-[#0b57d0]"
+          >
+            <option value="">All active CRM contacts</option>
+            {STAGES.map((st) => (
+              <option key={st} value={st}>
+                Stage: {st}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={enrollMut.isPending}
+            onClick={() => enrollMut.mutate()}
+            className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer self-start sm:self-auto"
+          >
+            {enrollMut.isPending ? 'Enrolling...' : 'Enroll Matching Contacts'}
+          </button>
+        </div>
+      </div>
+
+      {notice && (
+        <div
+          className={`p-2.5 rounded-lg text-xs border ${
+            notice.kind === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function CampaignDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -501,6 +782,9 @@ export default function CampaignDetail() {
           </div>
         </div>
       )}
+
+      {/* Draft Setup Builder when status is draft */}
+      {campaign.status === 'draft' && <DraftCampaignBuilder campaign={campaign} />}
 
       {/* Core Mail Merge Metrics */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">

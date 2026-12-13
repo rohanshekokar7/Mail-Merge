@@ -29,6 +29,9 @@ import type {
   VerifyRecipientsResponse,
   SpamAnalysisResponse,
   GoogleSheetImportResponse,
+  MailMergeDraftItem,
+  MailMergeDraftPayload,
+  InboxReplyItem,
 } from './types';
 
 // Empty baseURL = same-origin relative paths. In dev, Vite's /api + /t
@@ -342,6 +345,23 @@ export const putSettings = (body: Record<string, unknown>) =>
   http.put<Record<string, unknown>>('/api/settings', body).then((r) => r.data);
 
 // Mail Merge (Streak-style)
+export const listMailMergeDrafts = () =>
+  http.get<MailMergeDraftItem[]>('/api/mail-merge/drafts').then((r) => r.data);
+
+export const createMailMergeDraft = (payload: MailMergeDraftPayload) =>
+  http.post<MailMergeDraftItem>('/api/mail-merge/drafts', payload).then((r) => r.data);
+
+export const updateMailMergeDraft = (draftId: number, payload: MailMergeDraftPayload) =>
+  http.put<MailMergeDraftItem>(`/api/mail-merge/drafts/${draftId}`, payload).then((r) => r.data);
+
+export const deleteMailMergeDraft = (draftId: number) =>
+  http
+    .delete<{ ok: boolean; deleted_id: number }>(`/api/mail-merge/drafts/${draftId}`)
+    .then((r) => r.data);
+
+export const listInboxReplies = () =>
+  http.get<InboxReplyItem[]>('/api/mail-merge/inbox').then((r) => r.data);
+
 export const fetchGoogleSheet = (sheet_url: string) =>
   http
     .post<GoogleSheetImportResponse>('/api/mail-merge/fetch-google-sheet', { sheet_url })

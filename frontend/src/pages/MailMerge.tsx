@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -11,13 +11,32 @@ import {
   previewMailMerge,
   analyzeSpamRisk,
   verifyRecipients,
+  listMailMergeDrafts,
+  createMailMergeDraft,
+  updateMailMergeDraft,
+  deleteMailMergeDraft,
+  listInboxReplies,
 } from '../api';
-import type { SpamAnalysisResponse, VerifyRecipientsResponse } from '../types';
+import type {
+  InboxReplyItem,
+  MailMergeDraftItem,
+  MailMergeDraftPayload,
+  SpamAnalysisResponse,
+  VerifyRecipientsResponse,
+} from '../types';
 import { useAuth } from '../context/AuthContext';
 import GmailComposer from '../components/GmailComposer';
 import SignatureEditor from '../components/SignatureEditor';
 import StatCard from '../components/StatCard';
-import { formatDate } from '../utils/date';
+import Modal from '../components/Modal';
+import { formatDate, formatDateTime } from '../utils/date';
+import {
+  buildMailboxCollections,
+  isItemInSet,
+  readStringListStorage,
+  type MailboxEntry,
+  type MailboxFolderKey,
+} from '../utils/mailboxes';
 
 interface RecipientRow {
   email: string;
@@ -39,9 +58,11 @@ const DEFAULT_SIGNATURES: EmailSignature[] = [
   },
 ];
 
-const FOLDER_TITLES: Record<string, string> = {
+const DEFAULT_BODY_HTML = '<p>Hello,</p><p><br/></p>';
+
+const FOLDER_TITLES: Record<MailboxFolderKey, string> = {
   all: 'Mail Merge Workspace',
-  inbox: 'Inbox Replies',
+  inbox: 'Inbox',
   starred: 'Starred Mails',
   sent: 'Sent Mails',
   drafts: 'Drafts',
@@ -50,97 +71,185 @@ const FOLDER_TITLES: Record<string, string> = {
   trash: 'Trash',
 };
 
+const FOLDER_SUBTITLES: Record<MailboxFolderKey, string> = {
+  all: 'Import contacts from a CSV file or live Google Sheet link, personalize merge fields, and track every reply',
+  inbox: 'Incoming replies detected from recipients across your outreach campaigns',
+  starred: 'Important outreach batches, replies, and drafts you have starred',
+  sent: 'Completed and active mail merges with delivered emails',
+  drafts: 'Unsent mail merge drafts saved automatically as you compose',
+  scheduled: 'Queued mail merges scheduled for upcoming delivery windows',
+  spam: 'Outreach batches with bounced addresses or SMTP delivery failures',
+  trash: 'Items moved to Trash — restore them anytime or delete permanently',
+};
+
 const emitStorageUpdate = () => {
   window.dispatchEvent(new CustomEvent('mailmerge-storage-updated'));
 };
+
+function stripSignatureAndHtml(html: string): string {
+  if (!html) return '';
+  const withoutSig = html.replace(
+    /<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi,
+    '',
+  );
+  return withoutSig
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasMeaningfulDraftContent(params: {
+  subject: string;
+  body: string;
+  recipientsCount: number;
+  cc: string;
+  bcc: string;
+  attachmentsCount: number;
+}): boolean {
+  if (params.subject.trim().length > 0) return true;
+  if (params.recipientsCount > 0) return true;
+  if (params.cc.trim().length > 0 || params.bcc.trim().length > 0) return true;
+  if (params.attachmentsCount > 0) return true;
+  const plainBody = stripSignatureAndHtml(params.body);
+  return plainBody.length > 0 && plainBody.toLowerCase() !== 'hello,';
+}
 
 export default function MailMerge() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeFolder = searchParams.get('folder') || 'all';
+  const rawFolder = searchParams.get('folder') || 'all';
+  const activeFolder: MailboxFolderKey = (
+    ['all', 'inbox', 'starred', 'sent', 'drafts', 'scheduled', 'spam', 'trash'].includes(
+      rawFolder,
+    )
+      ? rawFolder
+      : 'all'
+  ) as MailboxFolderKey;
   const urlQuery = searchParams.get('q') || '';
   const queryClient = useQueryClient();
 
   const [localSearch, setLocalSearch] = useState(urlQuery);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused' | 'draft'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused'>('all');
+  const [selectedReply, setSelectedReply] = useState<InboxReplyItem | null>(null);
 
   useEffect(() => {
     setLocalSearch(urlQuery);
   }, [urlQuery]);
 
-  // Starred & Trashed IDs persisted in localStorage
-  const [starredIds, setStarredIds] = useState<string[]>(() => {
+  // Reset status filter whenever switching mailbox sections so stale filters never hide rows
+  useEffect(() => {
+    setStatusFilter('all');
+  }, [activeFolder]);
+
+  // Starred, Trashed & Permanently Dismissed Reply keys
+  const [starredIds, setStarredIds] = useState<string[]>(() =>
+    readStringListStorage('mailmerge_starred_ids'),
+  );
+  const [trashedIds, setTrashedIds] = useState<string[]>(() =>
+    readStringListStorage('mailmerge_trashed_ids'),
+  );
+  const [dismissedReplyIds, setDismissedReplyIds] = useState<string[]>(() =>
+    readStringListStorage('mailmerge_dismissed_reply_ids'),
+  );
+
+  const persistListStorage = (
+    key: string,
+    next: string[],
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+  ) => {
+    setter(next);
     try {
-      const saved = localStorage.getItem('mailmerge_starred_ids');
-      return saved ? JSON.parse(saved) : [];
+      localStorage.setItem(key, JSON.stringify(next));
+      emitStorageUpdate();
     } catch {
-      return [];
+      // ignore storage errors
     }
-  });
+  };
 
-  const [trashedIds, setTrashedIds] = useState<string[]>(() => {
+  const toggleStarEntry = (e: React.MouseEvent, entry: MailboxEntry) => {
+    e.stopPropagation();
+    const currentlyStarred = isItemInSet(starredIds, entry);
+    const next = currentlyStarred
+      ? starredIds.filter((k) => k !== entry.itemKey && k !== entry.legacyKey)
+      : [...starredIds, entry.itemKey];
+    persistListStorage('mailmerge_starred_ids', next, setStarredIds);
+  };
+
+  const moveEntryToTrash = (e: React.MouseEvent, entry: MailboxEntry, label: string) => {
+    e.stopPropagation();
+    if (isItemInSet(trashedIds, entry)) return;
+    const next = [...trashedIds, entry.itemKey];
+    persistListStorage('mailmerge_trashed_ids', next, setTrashedIds);
+    showToastMessage(`Moved "${label}" to Trash`, 'info');
+  };
+
+  const restoreEntryFromTrash = (e: React.MouseEvent, entry: MailboxEntry, label: string) => {
+    e.stopPropagation();
+    const next = trashedIds.filter((k) => k !== entry.itemKey && k !== entry.legacyKey);
+    persistListStorage('mailmerge_trashed_ids', next, setTrashedIds);
+    showToastMessage(`Restored "${label}"`, 'success');
+  };
+
+  const deleteEntryPermanently = async (
+    e: React.MouseEvent,
+    entry: MailboxEntry,
+    label: string,
+  ) => {
+    e.stopPropagation();
+    if (!window.confirm(`Permanently delete "${label}"? This cannot be undone.`)) {
+      return;
+    }
     try {
-      const saved = localStorage.getItem('mailmerge_trashed_ids');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
+      if (entry.kind === 'campaign') {
+        await deleteCampaign(entry.campaign.id);
+        queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+        queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      } else if (entry.kind === 'merge_draft') {
+        await deleteMailMergeDraft(entry.draft.id);
+        if (draftIdRef.current === entry.draft.id) {
+          draftIdRef.current = null;
+          setActiveDraftId(null);
+        }
+        queryClient.invalidateQueries({ queryKey: ['mail-merge-drafts'] });
+      } else if (entry.kind === 'reply') {
+        const nextDismissed = [...dismissedReplyIds, entry.itemKey];
+        persistListStorage(
+          'mailmerge_dismissed_reply_ids',
+          nextDismissed,
+          setDismissedReplyIds,
+        );
+      }
+      const nextTrashed = trashedIds.filter(
+        (k) => k !== entry.itemKey && k !== entry.legacyKey,
+      );
+      persistListStorage('mailmerge_trashed_ids', nextTrashed, setTrashedIds);
+      const nextStarred = starredIds.filter(
+        (k) => k !== entry.itemKey && k !== entry.legacyKey,
+      );
+      persistListStorage('mailmerge_starred_ids', nextStarred, setStarredIds);
+      showToastMessage(`Permanently deleted "${label}"`, 'info');
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || err?.message || 'Failed to delete';
+      showToastMessage(`Delete failed: ${msg}`, 'error');
     }
-  });
-
-  const toggleStar = (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    setStarredIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
-      try {
-        localStorage.setItem('mailmerge_starred_ids', JSON.stringify(next));
-        emitStorageUpdate();
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
   };
 
-  const moveToTrash = (e: React.MouseEvent, id: string, name: string) => {
-    e.stopPropagation();
-    setTrashedIds((prev) => {
-      const next = prev.includes(id) ? prev : [...prev, id];
-      try {
-        localStorage.setItem('mailmerge_trashed_ids', JSON.stringify(next));
-        emitStorageUpdate();
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-    showToastMessage(`Moved "${name}" to Trash`, 'info');
-  };
-
-  const restoreFromTrash = (e: React.MouseEvent, id: string, name: string) => {
-    e.stopPropagation();
-    setTrashedIds((prev) => {
-      const next = prev.filter((item) => item !== id);
-      try {
-        localStorage.setItem('mailmerge_trashed_ids', JSON.stringify(next));
-        emitStorageUpdate();
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-    showToastMessage(`Restored "${name}"`, 'success');
-  };
-
-  // Compose Window State
+  // Compose Window & Draft Tracking State
   const [isComposeOpen, setIsComposeOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(true);
   const [isMinimized, setIsMinimized] = useState(false);
-  const [mobileComposeTab, setMobileComposeTab] = useState<'compose' | 'recipients' | 'preview'>(
-    'compose',
-  );
+  const [mobileComposeTab, setMobileComposeTab] = useState<
+    'compose' | 'recipients' | 'preview'
+  >('compose');
   const [showDesktopPreview, setShowDesktopPreview] = useState(false);
   const [previewIdx, setPreviewIdx] = useState(0);
+
+  const [activeDraftId, setActiveDraftId] = useState<number | null>(null);
+  const draftIdRef = useRef<number | null>(null);
+  const saveChainRef = useRef<Promise<number | null>>(Promise.resolve(null));
+  const [draftSaveState, setDraftSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
 
   // Pre-flight Spam & Recipient Verification State
   const [spamResult, setSpamResult] = useState<SpamAnalysisResponse | null>(null);
@@ -174,21 +283,7 @@ export default function MailMerge() {
 
   // Email Content
   const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('<p>Hello,</p><p><br/></p>');
-  const [savedLocalDraft, setSavedLocalDraft] = useState<{
-    subject: string;
-    body: string;
-    csvFileName: string;
-    recipientsCount: number;
-    updatedAt: string;
-  } | null>(() => {
-    try {
-      const raw = localStorage.getItem('mailmerge_unsent_draft');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [body, setBody] = useState(DEFAULT_BODY_HTML);
 
   const [activeField, setActiveField] = useState<'subject' | 'body'>('body');
   const subjectInputRef = useRef<HTMLInputElement>(null);
@@ -202,15 +297,18 @@ export default function MailMerge() {
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToastMessage = (
-    message: string,
-    type: 'info' | 'success' | 'error' = 'info',
-    duration = 5000,
-  ) => {
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    setToast({ message, type });
-    toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
-  };
+  const showToastMessage = useCallback(
+    (
+      message: string,
+      type: 'info' | 'success' | 'error' = 'info',
+      duration = 5000,
+    ) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      setToast({ message, type });
+      toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
+    },
+    [],
+  );
 
   const [showTestModal, setShowTestModal] = useState(false);
   const [testEmailAddress, setTestEmailAddress] = useState(user?.email || '');
@@ -227,81 +325,246 @@ export default function MailMerge() {
     Array<{ filename: string; content_type: string; content_b64: string; size: number }>
   >([]);
 
-  // Persist unsent compose draft automatically when open
+  // Fetch Campaigns, Saved Mail Merge Drafts, and Inbox Replies
+  const { data: campaigns = [], isLoading: isCampaignsLoading } = useQuery({
+    queryKey: ['campaigns'],
+    queryFn: listCampaigns,
+    refetchInterval: 20000,
+  });
+
+  const { data: savedDrafts = [], isLoading: isDraftsLoading } = useQuery({
+    queryKey: ['mail-merge-drafts'],
+    queryFn: listMailMergeDrafts,
+    refetchInterval: 20000,
+  });
+
+  const { data: inboxReplies = [], isLoading: isInboxLoading } = useQuery({
+    queryKey: ['mail-merge-inbox'],
+    queryFn: listInboxReplies,
+    refetchInterval: 25000,
+  });
+
+  // One-time migration of any legacy localStorage 'mailmerge_unsent_draft' into backend Drafts
   useEffect(() => {
-    if (!isComposeOpen) return;
-    if (!subject.trim() && recipients.length === 0) return;
-    const snapshot = {
+    try {
+      const legacyRaw = localStorage.getItem('mailmerge_unsent_draft');
+      if (!legacyRaw) return;
+      localStorage.removeItem('mailmerge_unsent_draft');
+      emitStorageUpdate();
+      const snap = JSON.parse(legacyRaw);
+      const recips = Array.isArray(snap?.recipients) ? snap.recipients : [];
+      if (
+        hasMeaningfulDraftContent({
+          subject: snap?.subject || '',
+          body: snap?.body || '',
+          recipientsCount: recips.length || Number(snap?.recipientsCount || 0),
+          cc: snap?.ccEmails || '',
+          bcc: snap?.bccEmails || '',
+          attachmentsCount: 0,
+        })
+      ) {
+        createMailMergeDraft({
+          subject: snap.subject || '',
+          body: snap.body || DEFAULT_BODY_HTML,
+          cc: snap.ccEmails || null,
+          bcc: snap.bccEmails || null,
+          source_name: snap.csvFileName || null,
+          sheet_url: snap.activeSheetUrl || null,
+          headers: Array.isArray(snap.csvHeaders) ? snap.csvHeaders : [],
+          recipients: recips,
+          available_tags: Array.isArray(snap.availableTags)
+            ? snap.availableTags
+            : ['name', 'email'],
+        })
+          .then(() => {
+            queryClient.invalidateQueries({ queryKey: ['mail-merge-drafts'] });
+          })
+          .catch(() => {
+            // ignore migration error
+          });
+      }
+    } catch {
+      // ignore
+    }
+  }, [queryClient]);
+
+  // Reset composer state cleanly when starting a brand-new mail merge
+  const prepareFreshDraftSession = useCallback(() => {
+    draftIdRef.current = null;
+    setActiveDraftId(null);
+    setDraftSaveState('idle');
+    setSubject('');
+    setBody(DEFAULT_BODY_HTML);
+    setCcEmails('');
+    setBccEmails('');
+    setShowCc(false);
+    setShowBcc(false);
+    setCsvFileName('');
+    setCsvHeaders([]);
+    setRecipients([]);
+    setAvailableTags(['name', 'email']);
+    setActiveSheetUrl(null);
+    setGoogleSheetUrl('');
+    setDetectedColumnsInfo(null);
+    setAttachments([]);
+    setSpamResult(null);
+    setVerifyResult(null);
+    setPreviewIdx(0);
+    setMobileComposeTab('compose');
+  }, []);
+
+  // Build current draft payload snapshot
+  const latestDraftPayloadRef = useRef<MailMergeDraftPayload | null>(null);
+  const hasDraftContentNow = hasMeaningfulDraftContent({
+    subject,
+    body,
+    recipientsCount: recipients.length,
+    cc: ccEmails,
+    bcc: bccEmails,
+    attachmentsCount: attachments.length,
+  });
+
+  useEffect(() => {
+    if (!hasDraftContentNow && draftIdRef.current === null) {
+      latestDraftPayloadRef.current = null;
+      return;
+    }
+    latestDraftPayloadRef.current = {
       subject,
       body,
-      ccEmails,
-      bccEmails,
-      csvFileName,
-      csvHeaders,
-      recipients: recipients.slice(0, 500),
-      availableTags,
-      activeSheetUrl,
-      recipientsCount: recipients.length,
-      updatedAt: new Date().toISOString(),
+      cc: ccEmails.trim() || null,
+      bcc: bccEmails.trim() || null,
+      source_name: csvFileName || null,
+      sheet_url: activeSheetUrl || null,
+      headers: csvHeaders,
+      recipients: recipients.slice(0, 1000),
+      available_tags: availableTags,
+      attachments: attachments.length > 0 ? attachments : null,
     };
-    try {
-      localStorage.setItem('mailmerge_unsent_draft', JSON.stringify(snapshot));
-      setSavedLocalDraft({
-        subject,
-        body,
-        csvFileName,
-        recipientsCount: recipients.length,
-        updatedAt: snapshot.updatedAt,
-      });
-      emitStorageUpdate();
-    } catch {
-      // ignore quota errors
-    }
   }, [
-    isComposeOpen,
+    hasDraftContentNow,
     subject,
     body,
     ccEmails,
     bccEmails,
     csvFileName,
+    activeSheetUrl,
     csvHeaders,
     recipients,
     availableTags,
-    activeSheetUrl,
+    attachments,
   ]);
 
-  const clearSavedLocalDraft = () => {
-    try {
-      localStorage.removeItem('mailmerge_unsent_draft');
-      setSavedLocalDraft(null);
-      emitStorageUpdate();
-    } catch {
-      // ignore
+  // Serialized backend draft saver (prevents duplicate POSTs during rapid typing)
+  const flushDraftSave = useCallback((): Promise<number | null> => {
+    const payload = latestDraftPayloadRef.current;
+    if (!payload) return Promise.resolve(draftIdRef.current);
+
+    setDraftSaveState('saving');
+    const nextOp = saveChainRef.current.then(async () => {
+      try {
+        if (draftIdRef.current !== null) {
+          const updated = await updateMailMergeDraft(draftIdRef.current, payload);
+          setDraftSaveState('saved');
+          queryClient.invalidateQueries({ queryKey: ['mail-merge-drafts'] });
+          return updated.id;
+        } else {
+          const created = await createMailMergeDraft(payload);
+          draftIdRef.current = created.id;
+          setActiveDraftId(created.id);
+          setDraftSaveState('saved');
+          // Ensure a newly edited draft isn't marked trashed
+          setTrashedIds((prev) => {
+            const key = `draft:${created.id}`;
+            if (!prev.includes(key)) return prev;
+            const cleaned = prev.filter((k) => k !== key);
+            localStorage.setItem('mailmerge_trashed_ids', JSON.stringify(cleaned));
+            emitStorageUpdate();
+            return cleaned;
+          });
+          queryClient.invalidateQueries({ queryKey: ['mail-merge-drafts'] });
+          return created.id;
+        }
+      } catch {
+        setDraftSaveState('idle');
+        return draftIdRef.current;
+      }
+    });
+    saveChainRef.current = nextOp;
+    return nextOp;
+  }, [queryClient]);
+
+  // Debounced auto-save while composer is open
+  useEffect(() => {
+    if (!isComposeOpen) return;
+    if (!hasDraftContentNow && draftIdRef.current === null) return;
+    const timer = window.setTimeout(() => {
+      flushDraftSave();
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [
+    isComposeOpen,
+    hasDraftContentNow,
+    subject,
+    body,
+    ccEmails,
+    bccEmails,
+    csvFileName,
+    activeSheetUrl,
+    recipients,
+    attachments,
+    flushDraftSave,
+  ]);
+
+  const handleCloseComposer = async (announce = false) => {
+    if (hasDraftContentNow || draftIdRef.current !== null) {
+      await flushDraftSave();
+      if (announce) {
+        showToastMessage('Draft saved to Drafts', 'success', 3500);
+      }
     }
+    setIsComposeOpen(false);
   };
 
-  const resumeSavedLocalDraft = () => {
-    try {
-      const raw = localStorage.getItem('mailmerge_unsent_draft');
-      if (!raw) return;
-      const snap = JSON.parse(raw);
-      setSubject(snap.subject || '');
-      setBody(snap.body || '<p>Hello,</p><p><br/></p>');
-      setCcEmails(snap.ccEmails || '');
-      setBccEmails(snap.bccEmails || '');
-      setShowCc(Boolean(snap.ccEmails));
-      setShowBcc(Boolean(snap.bccEmails));
-      setCsvFileName(snap.csvFileName || '');
-      setCsvHeaders(snap.csvHeaders || []);
-      setRecipients(snap.recipients || []);
-      setAvailableTags(snap.availableTags || ['name', 'email']);
-      setActiveSheetUrl(snap.activeSheetUrl || null);
-      setIsComposeOpen(true);
-      setIsMaximized(true);
-      setIsMinimized(false);
-    } catch {
-      // ignore
-    }
+  const openSavedDraftInComposer = (draft: MailMergeDraftItem) => {
+    draftIdRef.current = draft.id;
+    setActiveDraftId(draft.id);
+    setDraftSaveState('saved');
+    setSubject(draft.subject || '');
+    setBody(draft.body || DEFAULT_BODY_HTML);
+    setCcEmails(draft.cc || '');
+    setBccEmails(draft.bcc || '');
+    setShowCc(Boolean(draft.cc));
+    setShowBcc(Boolean(draft.bcc));
+    setCsvFileName(draft.source_name || '');
+    setActiveSheetUrl(draft.sheet_url || null);
+    setGoogleSheetUrl(draft.sheet_url || '');
+    setCsvHeaders(Array.isArray(draft.headers) ? draft.headers : []);
+    setRecipients(Array.isArray(draft.recipients) ? draft.recipients : []);
+    setAvailableTags(
+      Array.isArray(draft.available_tags) && draft.available_tags.length > 0
+        ? draft.available_tags
+        : ['name', 'email'],
+    );
+    setAttachments(
+      Array.isArray(draft.attachments)
+        ? draft.attachments.map((a) => ({
+            filename: a.filename,
+            content_type: a.content_type || 'application/octet-stream',
+            content_b64: a.content_b64,
+            size: a.size ?? Math.round((a.content_b64.length * 3) / 4),
+          }))
+        : [],
+    );
+    setDetectedColumnsInfo(null);
+    setSpamResult(null);
+    setVerifyResult(null);
+    setPreviewIdx(0);
+    setMobileComposeTab('compose');
+    setShowCsvPreview(true);
+    setIsComposeOpen(true);
+    setIsMaximized(true);
+    setIsMinimized(false);
   };
 
   const handleAttachmentFiles = async (files: FileList | null) => {
@@ -353,7 +616,6 @@ export default function MailMerge() {
     enabled: isComposeOpen && recipients.length > 0,
   });
 
-  // Live personalized preview query when preview panel/tab is open
   const safePreviewIdx = recipients.length
     ? Math.min(previewIdx, recipients.length - 1)
     : 0;
@@ -380,9 +642,7 @@ export default function MailMerge() {
             }
           : { email: 'recipient@example.com', name: 'Sample Contact' },
       }),
-    enabled:
-      isComposeOpen &&
-      (showDesktopPreview || mobileComposeTab === 'preview'),
+    enabled: isComposeOpen && (showDesktopPreview || mobileComposeTab === 'preview'),
   });
 
   const runDeliverabilityAudit = async () => {
@@ -472,7 +732,7 @@ export default function MailMerge() {
       setSignatures(list);
 
       const defId = localStorage.getItem('mailmerge_default_signature_id');
-      if (defId) {
+      if (defId && draftIdRef.current === null) {
         const defSig = list.find((s) => s.id === defId);
         if (defSig) {
           setActiveSignatureId(defSig.id);
@@ -568,20 +828,17 @@ export default function MailMerge() {
     setShowSignatureModal(false);
   };
 
-  const { data: campaigns, isLoading: isCampaignsLoading } = useQuery({
-    queryKey: ['campaigns'],
-    queryFn: listCampaigns,
-    refetchInterval: 20000,
-  });
-
   useEffect(() => {
     const handleOpenCompose = () => {
+      if (!isComposeOpen) {
+        prepareFreshDraftSession();
+      }
       setSheetImportError(null);
       setIsCsvPromptOpen(true);
     };
     window.addEventListener('open-mail-merge-compose', handleOpenCompose);
     return () => window.removeEventListener('open-mail-merge-compose', handleOpenCompose);
-  }, []);
+  }, [isComposeOpen, prepareFreshDraftSession]);
 
   const normalizeHeaderTag = (header: string, fallbackIdx = 0): string => {
     const cleaned = header
@@ -877,6 +1134,10 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     showToastMessage(`Dispatching mail merge to ${recipients.length} recipients...`, 'info');
 
     try {
+      // Wait for any in-flight draft creation so draftIdRef is up to date before deleting on send
+      await saveChainRef.current;
+      const originatingDraftId = draftIdRef.current;
+
       const res = await executeMailMerge({
         campaign_name: subject.slice(0, 60) || 'Mail Merge',
         subject_template: subject,
@@ -899,14 +1160,19 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               content_b64,
             }))
           : undefined,
+        draft_id: originatingDraftId,
       });
 
+      draftIdRef.current = null;
+      setActiveDraftId(null);
+      latestDraftPayloadRef.current = null;
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      queryClient.invalidateQueries({ queryKey: ['mail-merge-drafts'] });
       queryClient.invalidateQueries({ queryKey: ['analytics'] });
-      clearSavedLocalDraft();
       setIsSending(false);
       setIsComposeOpen(false);
-      setAttachments([]);
+      prepareFreshDraftSession();
+
       const imm = res.immediate_count ?? res.scheduled_sends;
       const queued = res.queued_count ?? 0;
       const cap = res.daily_cap ?? 100;
@@ -945,6 +1211,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
     setIsSending(true);
     try {
+      await saveChainRef.current;
+      const originatingDraftId = draftIdRef.current;
+
       await executeMailMerge({
         campaign_name: subject.slice(0, 60) || 'Scheduled Mail Merge',
         subject_template: subject,
@@ -968,15 +1237,19 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               content_b64,
             }))
           : undefined,
+        draft_id: originatingDraftId,
       });
 
+      draftIdRef.current = null;
+      setActiveDraftId(null);
+      latestDraftPayloadRef.current = null;
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      queryClient.invalidateQueries({ queryKey: ['mail-merge-drafts'] });
       queryClient.invalidateQueries({ queryKey: ['analytics'] });
-      clearSavedLocalDraft();
       setIsSending(false);
       setShowScheduleModal(false);
       setIsComposeOpen(false);
-      setAttachments([]);
+      prepareFreshDraftSession();
       showToastMessage(
         `Scheduled ${recipients.length} emails for ${new Date(
           scheduleDateTime,
@@ -1045,65 +1318,90 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     return dupes;
   }, [recipients]);
 
-  // Overview KPIs across non-trashed campaigns
+  // Unified Mailbox Collections (identical source of truth with Sidebar!)
+  const mailboxCollections = useMemo(
+    () =>
+      buildMailboxCollections({
+        campaigns,
+        drafts: savedDrafts,
+        replies: inboxReplies,
+        starredIds,
+        trashedIds,
+        permanentlyDismissedReplyKeys: dismissedReplyIds,
+      }),
+    [campaigns, savedDrafts, inboxReplies, starredIds, trashedIds, dismissedReplyIds],
+  );
+
+  // Overview KPIs across submitted non-trashed outreach campaigns
   const workspaceTotals = useMemo(() => {
-    const active = (campaigns || []).filter((c) => !trashedIds.includes(String(c.id)));
     let sent = 0;
     let opens = 0;
     let replies = 0;
     let pending = 0;
-    for (const c of active) {
-      sent += c.summary?.sent ?? 0;
-      opens += c.summary?.opens ?? 0;
-      replies += c.summary?.replies ?? 0;
-      pending += c.summary?.pending ?? 0;
+    for (const entry of mailboxCollections.all) {
+      if (entry.kind === 'campaign') {
+        sent += entry.campaign.summary?.sent ?? 0;
+        opens += entry.campaign.summary?.opens ?? 0;
+        replies += entry.campaign.summary?.replies ?? 0;
+        pending += entry.campaign.summary?.pending ?? 0;
+      }
     }
     return {
-      campaignsCount: active.length,
+      campaignsCount: mailboxCollections.all.length,
       sent,
       opens,
       replies,
       pending,
     };
-  }, [campaigns, trashedIds]);
+  }, [mailboxCollections.all]);
 
-  const filteredCampaigns = useMemo(() => {
-    const all = campaigns || [];
-    const baseList =
-      activeFolder === 'trash'
-        ? all.filter((c) => trashedIds.includes(String(c.id)))
-        : all.filter((c) => !trashedIds.includes(String(c.id)));
+  const showCampaignStatusFilter = ['all', 'sent', 'scheduled', 'spam'].includes(
+    activeFolder,
+  );
 
-    const folderFiltered = baseList.filter((c) => {
-      switch (activeFolder) {
-        case 'inbox':
-          return (c.summary?.replies ?? 0) > 0;
-        case 'starred':
-          return starredIds.includes(String(c.id));
-        case 'sent':
-          return (c.summary?.sent ?? 0) > 0;
-        case 'drafts':
-          return c.status === 'draft';
-        case 'scheduled':
-          return (c.summary?.pending ?? 0) > 0;
-        case 'spam':
-          return (c.summary?.bounces ?? 0) > 0;
-        case 'trash':
-          return true;
-        default:
-          return true;
-      }
-    });
-
+  const visibleEntries = useMemo(() => {
+    const base = mailboxCollections[activeFolder] || [];
     const q = localSearch.trim().toLowerCase();
-    return folderFiltered.filter((c) => {
-      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-      if (q && !c.name.toLowerCase().includes(q)) return false;
-      return true;
+    return base.filter((entry) => {
+      if (showCampaignStatusFilter && statusFilter !== 'all') {
+        if (entry.kind !== 'campaign' || entry.campaign.status !== statusFilter) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      if (entry.kind === 'campaign') {
+        return entry.campaign.name.toLowerCase().includes(q);
+      }
+      if (entry.kind === 'merge_draft') {
+        return (
+          (entry.draft.subject || '').toLowerCase().includes(q) ||
+          (entry.draft.snippet || '').toLowerCase().includes(q) ||
+          (entry.draft.source_name || '').toLowerCase().includes(q)
+        );
+      }
+      return (
+        (entry.reply.subject || '').toLowerCase().includes(q) ||
+        (entry.reply.contact_email || '').toLowerCase().includes(q) ||
+        (entry.reply.contact_name || '').toLowerCase().includes(q) ||
+        (entry.reply.snippet || '').toLowerCase().includes(q) ||
+        (entry.reply.campaign_name || '').toLowerCase().includes(q)
+      );
     });
-  }, [campaigns, activeFolder, starredIds, trashedIds, localSearch, statusFilter]);
+  }, [
+    mailboxCollections,
+    activeFolder,
+    localSearch,
+    statusFilter,
+    showCampaignStatusFilter,
+  ]);
 
-  const folderTitle = FOLDER_TITLES[activeFolder] || 'Mail Merge Workspace';
+  const isSectionLoading =
+    (activeFolder === 'inbox' && isInboxLoading) ||
+    (activeFolder === 'drafts' && (isDraftsLoading || isCampaignsLoading)) ||
+    (!['inbox', 'drafts'].includes(activeFolder) && isCampaignsLoading);
+
+  const folderTitle = FOLDER_TITLES[activeFolder];
+  const folderSubtitle = FOLDER_SUBTITLES[activeFolder];
 
   return (
     <div className="relative w-full space-y-4 pb-16 animate-enter">
@@ -1122,15 +1420,14 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
             {folderTitle}
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Import contacts from a CSV file or live Google Sheet link, personalize merge fields, and track every reply
-          </p>
+          <p className="text-xs text-slate-500 mt-0.5">{folderSubtitle}</p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => {
+              prepareFreshDraftSession();
               setSheetImportError(null);
               setImportSourceTab('gsheet');
               setIsCsvPromptOpen(true);
@@ -1146,6 +1443,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
           <button
             type="button"
             onClick={() => {
+              prepareFreshDraftSession();
               setSheetImportError(null);
               setImportSourceTab('csv');
               setIsCsvPromptOpen(true);
@@ -1204,49 +1502,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         </div>
       )}
 
-      {/* Unsent Local Compose Draft Banner (shown in Drafts or when an unsent draft exists) */}
-      {savedLocalDraft &&
-        !isComposeOpen &&
-        (activeFolder === 'drafts' || activeFolder === 'all') && (
-          <div className="bg-blue-50/70 border border-blue-200/80 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[#0b57d0]/10 text-[#0b57d0] flex items-center justify-center shrink-0">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
-                </svg>
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-900 truncate">
-                  Unsent Draft: {savedLocalDraft.subject || 'Untitled Mail Merge'}
-                </div>
-                <div className="text-[11px] text-slate-600 truncate">
-                  {savedLocalDraft.recipientsCount > 0
-                    ? `${savedLocalDraft.recipientsCount} recipients loaded (${savedLocalDraft.csvFileName || 'Sheet/CSV'})`
-                    : 'No recipient sheet attached yet'}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={resumeSavedLocalDraft}
-                className="px-3 py-1.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold transition-colors cursor-pointer"
-              >
-                Resume Draft
-              </button>
-              <button
-                type="button"
-                onClick={clearSavedLocalDraft}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-blue-100/60 transition-colors cursor-pointer"
-              >
-                Discard
-              </button>
-            </div>
-          </div>
-        )}
-
-      {/* Outreach List Card */}
+      {/* Unified Section List Card */}
       <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
         {/* Filter & Search Bar */}
         <div className="bg-slate-50/70 px-4 py-3 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -1255,12 +1511,12 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               {activeFolder === 'all' ? 'Outreach Campaigns' : folderTitle}
             </span>
             <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200/70 text-slate-700 tabular-nums">
-              {filteredCampaigns.length}
+              {visibleEntries.length}
             </span>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="relative flex-1 sm:flex-initial sm:w-60">
+            <div className="relative flex-1 sm:flex-initial sm:w-64">
               <svg
                 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
                 fill="none"
@@ -1282,31 +1538,38 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                     setSearchParams(next);
                   }
                 }}
-                placeholder="Filter by subject or title..."
+                placeholder={
+                  activeFolder === 'inbox'
+                    ? 'Search sender, subject, or reply...'
+                    : activeFolder === 'drafts'
+                      ? 'Search drafts by subject or sheet...'
+                      : 'Filter by subject or title...'
+                }
                 className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0b57d0]"
               />
             </div>
 
-            <select
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as 'all' | 'active' | 'paused' | 'draft')
-              }
-              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-[#0b57d0]"
-            >
-              <option value="all">All statuses</option>
-              <option value="active">Active</option>
-              <option value="paused">Paused</option>
-              <option value="draft">Draft</option>
-            </select>
+            {showCampaignStatusFilter && (
+              <select
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as 'all' | 'active' | 'paused')
+                }
+                className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-[#0b57d0]"
+              >
+                <option value="all">All statuses</option>
+                <option value="active">Active</option>
+                <option value="paused">Paused</option>
+              </select>
+            )}
           </div>
         </div>
 
-        {isCampaignsLoading ? (
+        {isSectionLoading ? (
           <div className="p-10 text-center text-sm text-slate-500">
-            Loading outreach activity...
+            Loading {folderTitle.toLowerCase()}...
           </div>
-        ) : filteredCampaigns.length === 0 ? (
+        ) : visibleEntries.length === 0 ? (
           <div className="p-12 text-center space-y-3">
             <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
               <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1320,39 +1583,288 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
             </div>
             <div className="text-sm font-semibold text-slate-800">
               {activeFolder === 'inbox'
-                ? 'No replied threads yet'
-                : activeFolder === 'all'
-                  ? 'No mail merge outreach sent yet'
-                  : `No items in ${folderTitle}`}
+                ? 'No received replies yet'
+                : activeFolder === 'drafts'
+                  ? 'No saved drafts'
+                  : activeFolder === 'scheduled'
+                    ? 'No scheduled mails in queue'
+                    : activeFolder === 'starred'
+                      ? 'No starred items yet'
+                      : activeFolder === 'spam'
+                        ? 'No bounced or failed deliveries'
+                        : activeFolder === 'trash'
+                          ? 'Trash is empty'
+                          : 'No mail merge outreach sent yet'}
             </div>
             <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
               {activeFolder === 'inbox'
-                ? 'Campaigns that receive replies via Gmail API or IMAP will automatically surface here.'
-                : 'Upload a CSV file or paste a Google Sheet link to launch a personalized mail merge.'}
+                ? 'Replies sent by your recipients via Gmail or IMAP appear directly here.'
+                : activeFolder === 'drafts'
+                  ? 'Open the composer to start writing or attach a CSV/Google Sheet — unsent drafts save here automatically.'
+                  : activeFolder === 'scheduled'
+                    ? 'Use Schedule send in the composer or Safe Sending queues to schedule future deliveries.'
+                    : 'Upload a CSV file or paste a Google Sheet link to launch a personalized mail merge.'}
             </p>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {filteredCampaigns.map((c) => {
-              const isStarred = starredIds.includes(String(c.id));
-              const isTrashed = trashedIds.includes(String(c.id));
+            {visibleEntries.map((entry) => {
+              const isStarred = isItemInSet(starredIds, entry);
+              const isTrashed = isItemInSet(trashedIds, entry);
+
+              // 1. MAIL MERGE COMPOSER DRAFT ROW
+              if (entry.kind === 'merge_draft') {
+                const d = entry.draft;
+                const draftTitle = d.subject.trim() || '(No subject)';
+                return (
+                  <div
+                    key={entry.itemKey}
+                    onClick={() => openSavedDraftInComposer(d)}
+                    className="px-4 py-3.5 hover:bg-slate-50/90 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors group"
+                  >
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={(e) => toggleStarEntry(e, entry)}
+                        className={`p-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer shrink-0 mt-0.5 sm:mt-0 ${
+                          isStarred
+                            ? 'text-amber-400'
+                            : 'text-slate-300 hover:text-amber-400'
+                        }`}
+                        title={isStarred ? 'Unstar' : 'Star'}
+                        aria-label={isStarred ? 'Unstar' : 'Star'}
+                      >
+                        <svg
+                          className="w-4 h-4"
+                          fill={isStarred ? 'currentColor' : 'none'}
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"
+                          />
+                        </svg>
+                      </button>
+
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-rose-50 text-rose-700 border border-rose-200/80 shrink-0 mt-0.5 sm:mt-0">
+                        Draft
+                      </span>
+
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-slate-900 truncate">
+                            {draftTitle}
+                          </span>
+                          {d.snippet && (
+                            <span className="text-xs text-slate-500 truncate max-w-md">
+                              {d.snippet}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-3 flex-wrap">
+                          <span>
+                            {d.recipients_count > 0
+                              ? `${d.recipients_count} recipients${
+                                  d.source_name ? ` (${d.source_name})` : ''
+                                }`
+                              : 'No recipient list attached yet'}
+                          </span>
+                          {d.attachments_count > 0 && (
+                            <span>{d.attachments_count} attachment(s)</span>
+                          )}
+                          {d.updated_at && (
+                            <span>Saved {formatDateTime(d.updated_at)}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-2 pl-7 sm:pl-0 shrink-0">
+                      <span className="text-xs font-semibold text-[#0b57d0] group-hover:underline px-1.5">
+                        Edit Draft
+                      </span>
+
+                      {isTrashed ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => restoreEntryFromTrash(e, entry, draftTitle)}
+                            className="px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                          >
+                            Restore
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => deleteEntryPermanently(e, entry, draftTitle)}
+                            className="px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                          >
+                            Delete Forever
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => moveEntryToTrash(e, entry, draftTitle)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                          title="Move to Trash"
+                          aria-label="Move to Trash"
+                        >
+                          <svg
+                            className="w-4 h-4"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            strokeWidth={1.75}
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
+                            />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              // 2. INBOX REPLY ROW
+              if (entry.kind === 'reply') {
+                const r = entry.reply;
+                const senderLabel = r.contact_name
+                  ? `${r.contact_name} (${r.contact_email})`
+                  : r.contact_email;
+                return (
+                  <div
+                    key={entry.itemKey}
+                    onClick={() => setSelectedReply(r)}
+                    className="px-4 py-3.5 hover:bg-slate-50/90 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors group"
+                  >
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={(e) => toggleStarEntry(e, entry)}
+                        className={`p-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer shrink-0 mt-0.5 sm:mt-0 ${
+                          isStarred
+                            ? 'text-amber-400'
+                            : 'text-slate-300 hover:text-amber-400'
+                        }`}
+                        title={isStarred ? 'Unstar' : 'Star'}
+                        aria-label={isStarred ? 'Unstar' : 'Star'}
+                      >
+                        <svg
+                          className="w-4 h-4"
+                          fill={isStarred ? 'currentColor' : 'none'}
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"
+                          />
+                        </svg>
+                      </button>
+
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-amber-50 text-amber-800 border border-amber-200/80 shrink-0 mt-0.5 sm:mt-0">
+                        Reply
+                      </span>
+
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-slate-900 truncate">
+                            {senderLabel}
+                          </span>
+                          <span className="text-xs font-medium text-slate-700 truncate">
+                            {r.subject}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-3 flex-wrap">
+                          {r.snippet && (
+                            <span className="text-slate-600 italic truncate max-w-lg">
+                              &ldquo;{r.snippet}&rdquo;
+                            </span>
+                          )}
+                          {r.created_at && <span>{formatDateTime(r.created_at)}</span>}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-2 pl-7 sm:pl-0 shrink-0">
+                      <span className="text-xs font-semibold text-[#0b57d0] group-hover:underline px-1.5">
+                        Open Reply
+                      </span>
+
+                      {isTrashed ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => restoreEntryFromTrash(e, entry, r.subject)}
+                            className="px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                          >
+                            Restore
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => deleteEntryPermanently(e, entry, r.subject)}
+                            className="px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                          >
+                            Delete Forever
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => moveEntryToTrash(e, entry, r.subject)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                          title="Move to Trash"
+                          aria-label="Move to Trash"
+                        >
+                          <svg
+                            className="w-4 h-4"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            strokeWidth={1.75}
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
+                            />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              // 3. CAMPAIGN OUTREACH ROW
+              const c = entry.campaign;
               const totalRecips = c.summary?.recipients ?? 0;
               const sentCnt = c.summary?.sent ?? 0;
               const pendingCnt = c.summary?.pending ?? 0;
               const opensCnt = c.summary?.opens ?? 0;
               const repliesCnt = c.summary?.replies ?? 0;
               const bouncesCnt = c.summary?.bounces ?? 0;
+              const nextSendAt = c.summary?.next_send_at;
 
               return (
                 <div
-                  key={c.id}
+                  key={entry.itemKey}
                   onClick={() => navigate(`/campaigns/${c.id}`)}
                   className="px-4 py-3.5 hover:bg-slate-50/90 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors group"
                 >
                   <div className="flex items-start sm:items-center gap-3 min-w-0">
                     <button
                       type="button"
-                      onClick={(e) => toggleStar(e, String(c.id))}
+                      onClick={(e) => toggleStarEntry(e, entry)}
                       className={`p-1 rounded-md hover:bg-slate-100 transition-colors cursor-pointer shrink-0 mt-0.5 sm:mt-0 ${
                         isStarred
                           ? 'text-amber-400'
@@ -1378,11 +1890,13 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 mt-2 sm:mt-0 ${
-                        c.status === 'active'
-                          ? 'bg-emerald-500'
-                          : c.status === 'paused'
-                            ? 'bg-amber-500'
-                            : 'bg-slate-400'
+                        c.status === 'draft'
+                          ? 'bg-rose-400'
+                          : pendingCnt > 0 && sentCnt === 0
+                            ? 'bg-[#0b57d0]'
+                            : c.status === 'active'
+                              ? 'bg-emerald-500'
+                              : 'bg-amber-500'
                       }`}
                     />
 
@@ -1391,23 +1905,39 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                         <span className="text-sm font-semibold text-slate-900 truncate">
                           {c.name}
                         </span>
-                        <span className="px-2 py-0.2 rounded text-[10px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-600 capitalize">
-                          {c.status}
-                        </span>
+                        {c.status === 'draft' ? (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-rose-50 text-rose-700 border border-rose-200/80">
+                            Campaign Draft
+                          </span>
+                        ) : pendingCnt > 0 && sentCnt === 0 ? (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-blue-50 text-[#0b57d0] border border-blue-200/80">
+                            Scheduled
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.2 rounded text-[10px] font-semibold uppercase tracking-wide bg-slate-100 text-slate-600 capitalize">
+                            {c.status}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-3 flex-wrap">
                         <span>{totalRecips} recipients</span>
+                        {nextSendAt && pendingCnt > 0 && (
+                          <span className="text-[#0b57d0] font-medium">
+                            Next send: {formatDateTime(nextSendAt)}
+                          </span>
+                        )}
                         {c.created_at && <span>{formatDate(c.created_at)}</span>}
                       </div>
                     </div>
                   </div>
 
-                  {/* Right Metrics & Actions */}
                   <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-3 pl-7 sm:pl-0 flex-wrap">
                     <div className="flex items-center gap-1.5 text-[11px] font-medium tabular-nums flex-wrap">
-                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#0b57d0]">
-                        {sentCnt} sent
-                      </span>
+                      {sentCnt > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#0b57d0]">
+                          {sentCnt} sent
+                        </span>
+                      )}
                       {opensCnt > 0 && (
                         <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">
                           {opensCnt} seen
@@ -1420,7 +1950,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       )}
                       {pendingCnt > 0 && (
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">
-                          {pendingCnt} queued
+                          {pendingCnt} scheduled
                         </span>
                       )}
                       {bouncesCnt > 0 && (
@@ -1432,41 +1962,21 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                     <div className="flex items-center gap-1">
                       <span className="text-xs font-semibold text-[#0b57d0] group-hover:underline px-1.5">
-                        Report
+                        {c.status === 'draft' ? 'Configure' : 'Report'}
                       </span>
 
                       {isTrashed ? (
                         <>
                           <button
                             type="button"
-                            onClick={(e) => restoreFromTrash(e, String(c.id), c.name)}
+                            onClick={(e) => restoreEntryFromTrash(e, entry, c.name)}
                             className="px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
                           >
                             Restore
                           </button>
                           <button
                             type="button"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              if (
-                                !window.confirm(
-                                  `Permanently delete "${c.name}"? This cannot be undone.`,
-                                )
-                              ) {
-                                return;
-                              }
-                              try {
-                                await deleteCampaign(c.id);
-                                queryClient.invalidateQueries({ queryKey: ['campaigns'] });
-                                showToastMessage(`Permanently deleted "${c.name}"`, 'info');
-                              } catch (err: any) {
-                                const msg =
-                                  err?.response?.data?.detail ||
-                                  err?.message ||
-                                  'Failed to delete';
-                                showToastMessage(`Delete failed: ${msg}`, 'error');
-                              }
-                            }}
+                            onClick={(e) => deleteEntryPermanently(e, entry, c.name)}
                             className="px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                           >
                             Delete Forever
@@ -1475,7 +1985,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       ) : (
                         <button
                           type="button"
-                          onClick={(e) => moveToTrash(e, String(c.id), c.name)}
+                          onClick={(e) => moveEntryToTrash(e, entry, c.name)}
                           className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                           title="Move to Trash"
                           aria-label="Move to Trash"
@@ -1504,11 +2014,78 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         )}
       </div>
 
+      {/* Inbox Reply Reader Modal */}
+      <Modal
+        open={!!selectedReply}
+        onClose={() => setSelectedReply(null)}
+        title={selectedReply ? selectedReply.subject : 'Received Reply'}
+        footer={
+          selectedReply ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const cid = selectedReply.contact_id;
+                  setSelectedReply(null);
+                  navigate(`/contacts/${cid}`);
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Contact Profile
+              </button>
+              {selectedReply.campaign_id && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const campId = selectedReply.campaign_id;
+                    setSelectedReply(null);
+                    navigate(`/campaigns/${campId}`);
+                  }}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] rounded-lg hover:bg-[#0842a0] cursor-pointer"
+                >
+                  Open Campaign Thread
+                </button>
+              )}
+            </>
+          ) : undefined
+        }
+      >
+        {selectedReply && (
+          <div className="space-y-3 text-xs">
+            <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div>
+                <div className="font-semibold text-slate-900 text-sm">
+                  {selectedReply.contact_name || selectedReply.contact_email}
+                </div>
+                <div className="text-slate-500">{selectedReply.contact_email}</div>
+              </div>
+              <div className="text-[11px] text-slate-400 shrink-0">
+                {formatDateTime(selectedReply.created_at)}
+              </div>
+            </div>
+
+            {selectedReply.campaign_name && (
+              <div className="text-[11px] text-slate-500">
+                Campaign:{' '}
+                <span className="font-semibold text-slate-700">
+                  {selectedReply.campaign_name}
+                </span>
+              </div>
+            )}
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-800 leading-relaxed whitespace-pre-wrap text-xs sm:text-sm">
+              {selectedReply.snippet || 'Reply detected (open Gmail or Campaign Thread for full history).'}
+            </div>
+          </div>
+        )}
+      </Modal>
+
       {/* Floating Mobile Compose Action Button */}
       {!isComposeOpen && (
         <button
           type="button"
           onClick={() => {
+            prepareFreshDraftSession();
             setSheetImportError(null);
             setIsCsvPromptOpen(true);
           }}
@@ -1540,7 +2117,6 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               </button>
             </div>
 
-            {/* Source Switcher Tabs */}
             <div className="px-5 sm:px-6 pt-5">
               <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
                 <button
@@ -1758,13 +2334,25 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
             {/* 1. Titlebar */}
             <div className="bg-slate-900 text-white px-3.5 sm:px-4 py-2.5 flex items-center justify-between select-none shrink-0">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="font-semibold text-xs text-slate-100">Mail Merge Composer</span>
+                <span className="font-semibold text-xs text-slate-100">
+                  {activeDraftId ? 'Edit Draft' : 'Mail Merge Composer'}
+                </span>
                 {csvFileName && (
-                  <span className="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 text-slate-200 text-[11px] px-2.5 py-0.5 rounded-full truncate max-w-[180px] sm:max-w-[260px]">
+                  <span className="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 text-slate-200 text-[11px] px-2.5 py-0.5 rounded-full truncate max-w-[160px] sm:max-w-[240px]">
                     <span className="truncate">{csvFileName}</span>
                     <span className="text-emerald-400 font-semibold shrink-0">
                       ({recipients.length})
                     </span>
+                  </span>
+                )}
+                {draftSaveState === 'saving' && (
+                  <span className="hidden sm:inline text-[11px] text-slate-400">
+                    Saving draft...
+                  </span>
+                )}
+                {draftSaveState === 'saved' && (
+                  <span className="hidden sm:inline text-[11px] text-emerald-400">
+                    Draft saved
                   </span>
                 )}
               </div>
@@ -1825,9 +2413,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                 <button
                   type="button"
-                  onClick={() => setIsComposeOpen(false)}
+                  onClick={() => handleCloseComposer(true)}
                   className="w-7 h-7 flex items-center justify-center hover:bg-rose-600 hover:text-white rounded-md cursor-pointer"
-                  title="Close (draft saved automatically)"
+                  title="Save draft & close"
                   aria-label="Close composer"
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -2365,7 +2953,6 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                         mobileComposeTab === 'preview' ? 'flex flex-1' : 'hidden lg:flex'
                       } lg:w-[32%] xl:w-[30%] lg:min-w-[300px] lg:flex-initial border-l border-slate-200 bg-slate-50/70 flex-col min-h-0 overflow-y-auto p-3.5 space-y-3.5`}
                     >
-                      {/* Personalized Row Preview */}
                       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
                         <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-slate-900">
@@ -2449,7 +3036,6 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                         </div>
                       </div>
 
-                      {/* Deliverability, Spam Score & MX Verification */}
                       <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs space-y-3">
                         <div className="flex items-center justify-between gap-2">
                           <div>
@@ -2603,10 +3189,13 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       )}
                     </div>
 
-                    <div className="hidden md:flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                      <span>Open &amp; Reply Tracking</span>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCloseComposer(true)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 transition-colors cursor-pointer"
+                    >
+                      Save Draft
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-1.5 sm:gap-2">
@@ -2715,17 +3304,23 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                     <button
                       type="button"
-                      onClick={() => {
-                        if (window.confirm('Discard this draft?')) {
-                          setSubject('');
-                          setBody('<p>Hello,</p><p><br/></p>');
-                          setRecipients([]);
-                          setCsvHeaders([]);
-                          setCsvFileName('');
-                          setActiveSheetUrl(null);
-                          clearSavedLocalDraft();
-                          setIsComposeOpen(false);
+                      onClick={async () => {
+                        if (!window.confirm('Discard this draft?')) return;
+                        await saveChainRef.current;
+                        if (draftIdRef.current !== null) {
+                          try {
+                            await deleteMailMergeDraft(draftIdRef.current);
+                            queryClient.invalidateQueries({
+                              queryKey: ['mail-merge-drafts'],
+                            });
+                          } catch {
+                            // ignore
+                          }
                         }
+                        latestDraftPayloadRef.current = null;
+                        prepareFreshDraftSession();
+                        setIsComposeOpen(false);
+                        showToastMessage('Draft discarded', 'info', 3000);
                       }}
                       className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                       title="Discard draft"
@@ -2981,9 +3576,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
           className={`fixed bottom-5 left-4 right-4 sm:right-auto sm:max-w-md z-50 px-4 py-3 rounded-xl shadow-elevated text-xs flex items-center justify-between gap-3 animate-fade-in border ${
             toast.type === 'error'
               ? 'bg-rose-950 text-rose-50 border-rose-800'
-              : toast.type === 'success'
-                ? 'bg-slate-900 text-white border-slate-700'
-                : 'bg-slate-900 text-white border-slate-700'
+              : 'bg-slate-900 text-white border-slate-700'
           }`}
         >
           <span className="leading-snug">{toast.message}</span>
