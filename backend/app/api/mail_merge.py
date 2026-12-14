@@ -683,6 +683,13 @@ class RecipientItem(BaseModel):
     custom_fields: dict[str, Any] = Field(default_factory=dict)
 
 
+class FollowUpStepPayload(BaseModel):
+    delay_days: int = Field(default=3, ge=1, le=60)
+    body_template: str
+    subject_template: Optional[str] = None
+    condition: str = "no_reply"  # "no_reply" or "not_opened"
+
+
 class MailMergeExecuteRequest(BaseModel):
     campaign_name: Optional[str] = None
     subject_template: str
@@ -699,6 +706,7 @@ class MailMergeExecuteRequest(BaseModel):
     draft_id: Optional[int] = None
     sheet_url: Optional[str] = None
     sheet_sync_enabled: bool = False
+    follow_ups: list[FollowUpStepPayload] = Field(default_factory=list)
 
 
 @router.post("/execute")
@@ -731,11 +739,15 @@ def execute_mail_merge(
     parsed_sheet_id, parsed_sheet_gid = parse_google_sheet_id_and_gid(clean_sheet_url)
     enable_sheet_sync = bool(payload.sheet_sync_enabled and parsed_sheet_id)
 
+    valid_follow_ups = [
+        fu for fu in (payload.follow_ups or []) if (fu.body_template or "").strip()
+    ]
+
     # 2. Create Campaign bound to current_user
     campaign = Campaign(
         name=display_title,
         status=CampaignStatus.active,
-        thread_emails=False,
+        thread_emails=len(valid_follow_ups) > 0,
         user_id=current_user.id if current_user else None,
         attachments=cleaned_attachments,
         sheet_url=clean_sheet_url,
@@ -746,15 +758,45 @@ def execute_mail_merge(
     db.add(campaign)
     db.flush()
 
-    # 3. Create CampaignStep
+    # 3. Create initial CampaignStep (order=0) + any automated Follow-Up CampaignSteps
     step = CampaignStep(
         campaign_id=campaign.id,
         order=0,
         template_id=template.id,
         day_offset=0,
+        condition="always",
     )
     db.add(step)
     db.flush()
+
+    for idx, fu in enumerate(valid_follow_ups, start=1):
+        fu_subj = (
+            fu.subject_template.strip()
+            if fu.subject_template and fu.subject_template.strip()
+            else f"Re: {payload.subject_template}"
+        )
+        fu_tpl = Template(
+            name=f"Mail Merge: {display_title} (Step {idx + 1}) [{secrets.token_hex(4)}]",
+            subject_template=fu_subj,
+            body=fu.body_template,
+            format=fmt,
+            file_path="",
+        )
+        db.add(fu_tpl)
+        db.flush()
+
+        cond = fu.condition if fu.condition in {"no_reply", "not_opened"} else "no_reply"
+        db.add(
+            CampaignStep(
+                campaign_id=campaign.id,
+                order=idx,
+                template_id=fu_tpl.id,
+                day_offset=max(1, int(fu.delay_days or 3)),
+                condition=cond,
+            )
+        )
+    if valid_follow_ups:
+        db.flush()
 
     # 4. Enroll recipients and create ScheduledSends
     now = datetime.utcnow()
@@ -917,6 +959,7 @@ def execute_mail_merge(
         "estimated_duration_label": plan["estimated_duration_label"],
         "skipped": skipped_count,
         "send_mode": payload.send_mode,
+        "follow_up_steps": len(valid_follow_ups),
     }
 
 
@@ -943,6 +986,7 @@ class MailMergeDraftPayload(BaseModel):
     recipients: list[dict[str, Any]] = Field(default_factory=list)
     available_tags: list[str] = Field(default_factory=lambda: ["name", "email"])
     attachments: Optional[list[dict[str, Any]]] = None
+    follow_ups: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _plain_body_snippet(html_or_text: str, max_len: int = 140) -> str:
@@ -977,6 +1021,7 @@ def _serialize_draft(d: MailMergeDraft, include_full: bool = True) -> dict[str, 
         "available_tags": d.available_tags if isinstance(d.available_tags, list) else ["name", "email"],
         "recipients_count": len(recips),
         "attachments_count": len(d.attachments) if isinstance(d.attachments, list) else 0,
+        "follow_ups_count": len(d.follow_ups) if isinstance(d.follow_ups, list) else 0,
         "created_at": d.created_at.isoformat() if d.created_at else "",
         "updated_at": d.updated_at.isoformat() if d.updated_at else "",
     }
@@ -984,6 +1029,7 @@ def _serialize_draft(d: MailMergeDraft, include_full: bool = True) -> dict[str, 
         data["body"] = d.body or ""
         data["recipients"] = recips
         data["attachments"] = d.attachments if isinstance(d.attachments, list) else []
+        data["follow_ups"] = d.follow_ups if isinstance(d.follow_ups, list) else []
     return data
 
 
@@ -1035,6 +1081,7 @@ def create_mail_merge_draft(
         recipients=payload.recipients or [],
         available_tags=payload.available_tags or ["name", "email"],
         attachments=payload.attachments or None,
+        follow_ups=payload.follow_ups or [],
         created_at=now,
         updated_at=now,
     )
@@ -1068,6 +1115,7 @@ def update_mail_merge_draft(
     d.recipients = payload.recipients or []
     d.available_tags = payload.available_tags or ["name", "email"]
     d.attachments = payload.attachments or None
+    d.follow_ups = payload.follow_ups or []
     d.updated_at = datetime.utcnow()
 
     db.commit()

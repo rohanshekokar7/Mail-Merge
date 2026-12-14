@@ -21,6 +21,7 @@ import type {
   InboxReplyItem,
   MailMergeDraftItem,
   MailMergeDraftPayload,
+  MailMergeFollowUpStep,
   SpamAnalysisResponse,
   VerifyRecipientsResponse,
 } from '../types';
@@ -59,6 +60,24 @@ const DEFAULT_SIGNATURES: EmailSignature[] = [
 ];
 
 const DEFAULT_BODY_HTML = '<p>Hello,</p><p><br/></p>';
+
+const FOLLOW_UP_PRESETS: Array<{ label: string; delay: number; body: string }> = [
+  {
+    label: 'Gentle 3-Day Bump',
+    delay: 3,
+    body: '<p>Hi {{ name | default("there") }},</p><p>Bumping this to the top of your inbox in case my previous note got buried. Let me know if you would be open to a quick 10-minute chat this week.</p><p>Warm regards,<br/>Entrepreneurship Cell, IIT Kharagpur</p>',
+  },
+  {
+    label: 'Quick Check-in',
+    delay: 4,
+    body: '<p>Hi {{ name | default("there") }},</p><p>Following up quickly from Entrepreneurship Cell, IIT Kharagpur. Happy to share a short 2-page brief or connect you with our student coordinators whenever convenient.</p><p>Best,<br/>Entrepreneurship Cell, IIT Kharagpur</p>',
+  },
+  {
+    label: 'Polite Closing Loop',
+    delay: 5,
+    body: '<p>Hi {{ name | default("there") }},</p><p>I do not want to crowd your inbox, so this will be my last follow-up for now. If timelines line up later, feel free to reply to this thread anytime.</p><p>Thanks,<br/>Entrepreneurship Cell, IIT Kharagpur</p>',
+  },
+];
 
 const FOLDER_TITLES: Record<MailboxFolderKey, string> = {
   all: 'Mail Merge Workspace',
@@ -282,9 +301,11 @@ export default function MailMerge() {
   const [bccEmails, setBccEmails] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Email Content
+  // Email Content & Multi-Step Automated Follow-Up Sequence
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState(DEFAULT_BODY_HTML);
+  const [followUps, setFollowUps] = useState<MailMergeFollowUpStep[]>([]);
+  const [activeStepTab, setActiveStepTab] = useState<number>(0);
 
   const [activeField, setActiveField] = useState<'subject' | 'body'>('body');
   const subjectInputRef = useRef<HTMLInputElement>(null);
@@ -396,6 +417,8 @@ export default function MailMerge() {
     setDraftSaveState('idle');
     setSubject('');
     setBody(DEFAULT_BODY_HTML);
+    setFollowUps([]);
+    setActiveStepTab(0);
     setCcEmails('');
     setBccEmails('');
     setShowCc(false);
@@ -417,14 +440,16 @@ export default function MailMerge() {
 
   // Build current draft payload snapshot
   const latestDraftPayloadRef = useRef<MailMergeDraftPayload | null>(null);
-  const hasDraftContentNow = hasMeaningfulDraftContent({
-    subject,
-    body,
-    recipientsCount: recipients.length,
-    cc: ccEmails,
-    bcc: bccEmails,
-    attachmentsCount: attachments.length,
-  });
+  const hasDraftContentNow =
+    followUps.length > 0 ||
+    hasMeaningfulDraftContent({
+      subject,
+      body,
+      recipientsCount: recipients.length,
+      cc: ccEmails,
+      bcc: bccEmails,
+      attachmentsCount: attachments.length,
+    });
 
   useEffect(() => {
     if (!hasDraftContentNow && draftIdRef.current === null) {
@@ -443,11 +468,13 @@ export default function MailMerge() {
       recipients: recipients.slice(0, 1000),
       available_tags: availableTags,
       attachments: attachments.length > 0 ? attachments : null,
+      follow_ups: followUps,
     };
   }, [
     hasDraftContentNow,
     subject,
     body,
+    followUps,
     ccEmails,
     bccEmails,
     csvFileName,
@@ -511,6 +538,7 @@ export default function MailMerge() {
     hasDraftContentNow,
     subject,
     body,
+    followUps,
     ccEmails,
     bccEmails,
     csvFileName,
@@ -537,6 +565,8 @@ export default function MailMerge() {
     setDraftSaveState('saved');
     setSubject(draft.subject || '');
     setBody(draft.body || DEFAULT_BODY_HTML);
+    setFollowUps(Array.isArray(draft.follow_ups) ? draft.follow_ups : []);
+    setActiveStepTab(0);
     setCcEmails(draft.cc || '');
     setBccEmails(draft.bcc || '');
     setShowCc(Boolean(draft.cc));
@@ -627,18 +657,67 @@ export default function MailMerge() {
     : 0;
   const activePreviewRecipient = recipients[safePreviewIdx];
 
+  const activeFollowUp =
+    activeStepTab > 0 && activeStepTab <= followUps.length
+      ? followUps[activeStepTab - 1]
+      : null;
+
+  const activeEditorBody = activeFollowUp ? activeFollowUp.body_template : body;
+  const activePreviewSubject = activeFollowUp
+    ? subject.trim().toLowerCase().startsWith('re:')
+      ? subject
+      : `Re: ${subject || '(No subject)'}`
+    : subject || '(No subject)';
+
+  const handleActiveBodyChange = useCallback(
+    (nextVal: string) => {
+      if (activeStepTab === 0) {
+        setBody(nextVal);
+      } else {
+        setFollowUps((prev) =>
+          prev.map((item, idx) =>
+            idx === activeStepTab - 1 ? { ...item, body_template: nextVal } : item,
+          ),
+        );
+      }
+    },
+    [activeStepTab],
+  );
+
+  const addFollowUpStep = () => {
+    const preset = FOLLOW_UP_PRESETS[Math.min(followUps.length, FOLLOW_UP_PRESETS.length - 1)];
+    const newStep: MailMergeFollowUpStep = {
+      delay_days: preset?.delay ?? 3,
+      condition: 'no_reply',
+      body_template: preset?.body ?? FOLLOW_UP_PRESETS[0].body,
+    };
+    const nextLen = followUps.length + 1;
+    setFollowUps((prev) => [...prev, newStep]);
+    setActiveStepTab(nextLen);
+  };
+
+  const removeFollowUpStep = (stepIdxZeroBased: number) => {
+    setFollowUps((prev) => prev.filter((_, idx) => idx !== stepIdxZeroBased));
+    setActiveStepTab((cur) => {
+      if (cur === stepIdxZeroBased + 1) return Math.max(0, cur - 1);
+      if (cur > stepIdxZeroBased + 1) return cur - 1;
+      return cur;
+    });
+  };
+
   const { data: livePreview, isLoading: isPreviewLoading } = useQuery({
     queryKey: [
       'mail-merge-live-preview',
-      subject,
-      body,
+      activePreviewSubject,
+      activeEditorBody,
       activePreviewRecipient?.email,
       safePreviewIdx,
+      activeStepTab,
     ],
     queryFn: () =>
       previewMailMerge({
-        subject_template: subject || '(No subject)',
-        body_template: body,
+        subject_template: activePreviewSubject,
+        body_template: activeEditorBody,
         format: 'html',
         recipient: activePreviewRecipient
           ? {
@@ -1119,7 +1198,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     } else if (insertTokenRef.current) {
       insertTokenRef.current(tag);
     } else {
-      setBody((prev) => prev + ` ${placeholder} `);
+      handleActiveBodyChange(activeEditorBody + ` ${placeholder} `);
     }
   };
 
@@ -1170,6 +1249,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         draft_id: originatingDraftId,
         sheet_url: activeSheetUrl || undefined,
         sheet_sync_enabled: Boolean(activeSheetUrl && sheetSyncEnabled),
+        follow_ups: followUps.filter((f) => f.body_template.trim().length > 0),
       });
 
       draftIdRef.current = null;
@@ -1249,6 +1329,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         draft_id: originatingDraftId,
         sheet_url: activeSheetUrl || undefined,
         sheet_sync_enabled: Boolean(activeSheetUrl && sheetSyncEnabled),
+        follow_ups: followUps.filter((f) => f.body_template.trim().length > 0),
       });
 
       draftIdRef.current = null;
@@ -2868,29 +2949,165 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       </div>
                     )}
 
-                    {/* Subject Line */}
-                    <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 flex items-center gap-2 bg-white shrink-0">
-                      <span className="text-xs font-semibold text-slate-500 w-14 select-none shrink-0">
-                        Subject
-                      </span>
-                      <input
-                        ref={subjectInputRef}
-                        type="text"
-                        value={subject}
-                        onFocus={() => setActiveField('subject')}
-                        onChange={(e) => setSubject(e.target.value)}
-                        placeholder="Enter personalized subject line..."
-                        className="w-full text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
-                      />
+                     {/* Subject Line & Automated Follow-Up Sequence Bar */}
+                    <div className="px-3.5 sm:px-4 py-1.5 bg-slate-50/90 border-b border-slate-200 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setActiveStepTab(0)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                            activeStepTab === 0
+                              ? 'bg-slate-900 text-white shadow-2xs'
+                              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          Step 1: Initial Mail
+                        </button>
+
+                        {followUps.map((fu, idx) => {
+                          const tabIndex = idx + 1;
+                          const isSelected = activeStepTab === tabIndex;
+                          return (
+                            <div
+                              key={`fu-tab-${idx}`}
+                              className={`inline-flex items-center rounded-lg text-xs font-semibold border transition-colors ${
+                                isSelected
+                                  ? 'bg-[#0b57d0] text-white border-[#0b57d0] shadow-2xs'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setActiveStepTab(tabIndex)}
+                                className="px-2.5 py-1 cursor-pointer"
+                              >
+                                Step {tabIndex + 1}: +{fu.delay_days}d (
+                                {fu.condition === 'not_opened' ? 'If Unopened' : 'If No Reply'})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeFollowUpStep(idx)}
+                                className={`pr-2 pl-0.5 py-1 cursor-pointer ${
+                                  isSelected
+                                    ? 'text-blue-100 hover:text-white'
+                                    : 'text-slate-400 hover:text-rose-600'
+                                }`}
+                                title="Remove follow-up step"
+                                aria-label="Remove follow-up step"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          );
+                        })}
+
+                        {followUps.length < 4 && (
+                          <button
+                            type="button"
+                            onClick={addFollowUpStep}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-[#0b57d0] bg-blue-50/90 hover:bg-blue-100 border border-blue-200/90 transition-colors cursor-pointer shrink-0"
+                          >
+                            <span>
+                              + Add Follow-up Step
+                              {followUps.length === 0 ? ' (If No Reply after 3 Days)' : ''}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
+
+                    {activeFollowUp ? (
+                      <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 bg-blue-50/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                          <span className="font-semibold text-slate-800">Auto-send</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={60}
+                            value={activeFollowUp.delay_days}
+                            onChange={(e) => {
+                              const days = Math.max(1, Math.min(60, Number(e.target.value) || 3));
+                              setFollowUps((prev) =>
+                                prev.map((it, idx) =>
+                                  idx === activeStepTab - 1 ? { ...it, delay_days: days } : it,
+                                ),
+                              );
+                            }}
+                            className="w-14 px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-center focus:outline-none focus:border-[#0b57d0]"
+                          />
+                          <span>days after Step {activeStepTab} if</span>
+                          <select
+                            value={activeFollowUp.condition || 'no_reply'}
+                            onChange={(e) => {
+                              const cond = e.target.value as 'no_reply' | 'not_opened';
+                              setFollowUps((prev) =>
+                                prev.map((it, idx) =>
+                                  idx === activeStepTab - 1 ? { ...it, condition: cond } : it,
+                                ),
+                              );
+                            }}
+                            className="px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
+                          >
+                            <option value="no_reply">No Reply (Recommended)</option>
+                            <option value="not_opened">Not Opened</option>
+                          </select>
+                          <span className="text-[11px] text-slate-500 ml-1">
+                            (Threaded as <strong className="text-slate-700">{activePreviewSubject}</strong>)
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mr-0.5">
+                            Presets:
+                          </span>
+                          {FOLLOW_UP_PRESETS.map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() =>
+                                setFollowUps((prev) =>
+                                  prev.map((it, idx) =>
+                                    idx === activeStepTab - 1
+                                      ? { ...it, body_template: preset.body }
+                                      : it,
+                                  ),
+                                )
+                              }
+                              className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[11px] text-slate-700 font-medium cursor-pointer"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 flex items-center gap-2 bg-white shrink-0">
+                        <span className="text-xs font-semibold text-slate-500 w-14 select-none shrink-0">
+                          Subject
+                        </span>
+                        <input
+                          ref={subjectInputRef}
+                          type="text"
+                          value={subject}
+                          onFocus={() => setActiveField('subject')}
+                          onChange={(e) => setSubject(e.target.value)}
+                          placeholder="Enter personalized subject line..."
+                          className="w-full text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
+                        />
+                      </div>
+                    )}
 
                     {/* Message Body Canvas */}
                     <div className="flex-1 min-h-0 flex flex-col bg-white">
                       <GmailComposer
-                        value={body}
-                        onChange={setBody}
+                        value={activeEditorBody}
+                        onChange={handleActiveBodyChange}
                         format="html"
-                        placeholder="Write your email message here..."
+                        placeholder={
+                          activeFollowUp
+                            ? 'Write your threaded follow-up message here...'
+                            : 'Write your email message here...'
+                        }
                         onFocus={() => setActiveField('body')}
                         insertRef={insertTokenRef}
                       />

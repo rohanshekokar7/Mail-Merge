@@ -48,19 +48,15 @@ SKIP_RECIPIENT_STAGES = {RecipientStage.replied}
 SKIP_CONTACT_STAGES = {ContactStage.registered, ContactStage.lost}
 
 
-def _thread_context(db: Session, enrollment: Enrollment) -> tuple[str | None, str | None, str | None]:
+def _thread_context(
+    db: Session, enrollment: Enrollment
+) -> tuple[str | None, str | None, str | None, str | None]:
     """Threading info for the next send in this enrollment.
 
-    Returns (in_reply_to, references, subject_override). When the campaign has
-    thread_emails enabled and at least one message has already gone out for this
-    enrollment, this chains the new send onto that thread: In-Reply-To points at
-    the most recent sent message, References is the full ordered chain, and the
-    subject is forced to the thread root's "Re:"-prefixed subject (Gmail keys on
-    both the headers and a matching subject). Returns all None for thread-disabled
-    campaigns or the first send (which becomes the thread root).
+    Returns (in_reply_to, references, subject_override, gmail_thread_id).
     """
     if not enrollment.campaign.thread_emails:
-        return None, None, None
+        return None, None, None, None
 
     prior = db.scalars(
         select(ScheduledSend)
@@ -73,16 +69,14 @@ def _thread_context(db: Session, enrollment: Enrollment) -> tuple[str | None, st
     ).all()
     ids = [p.gmail_message_id for p in prior if p.gmail_message_id]
     if not ids:
-        return None, None, None
+        return None, None, None, None
 
-    # Reuse the subject Gmail actually indexed on the thread root. Read back the
-    # stored sent subject; only fall back to re-rendering for rows sent before the
-    # sent_subject column existed (where a since-edited template could diverge).
     root = prior[0]
     root_subject = root.sent_subject or render_subject(root.step.template, enrollment.contact)
     if not root_subject.lstrip().lower().startswith("re:"):
         root_subject = f"Re: {root_subject}"
-    return ids[-1], " ".join(ids), root_subject
+    root_thread_id = next((p.gmail_thread_id for p in prior if p.gmail_thread_id), None)
+    return ids[-1], " ".join(ids), root_subject, root_thread_id
 
 
 def _sends_today(db: Session) -> int:
@@ -201,9 +195,21 @@ def tick_send_queue() -> None:
                     continue
 
                 step = s.step
+                if (
+                    step.order > 0
+                    and getattr(step, "condition", "no_reply") == "not_opened"
+                    and enrollment.stage == RecipientStage.opened
+                ):
+                    s.status = SendStatus.skipped
+                    s.error = "skipped: recipient already opened (condition=not_opened)"
+                    enqueue_next_step(db, enrollment, step)
+                    db.commit()
+                    continue
                 template = step.template
                 subject, body, fmt = render_email(db, template, contact, s)
-                in_reply_to, references, subject_override = _thread_context(db, enrollment)
+                in_reply_to, references, subject_override, prior_thread_id = _thread_context(
+                    db, enrollment
+                )
                 if subject_override is not None:
                     subject = subject_override
                 db.flush()
@@ -224,6 +230,7 @@ def tick_send_queue() -> None:
                     bcc=cf.get("_bcc"),
                     attachments=campaign.attachments or None,
                     unsubscribe_url=unsub_url,
+                    gmail_thread_id=prior_thread_id,
                 )
                 s.gmail_message_id = msg_id
                 s.gmail_thread_id = thread_id
@@ -318,9 +325,21 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
 
         try:
             step = s.step
+            if (
+                step.order > 0
+                and getattr(step, "condition", "no_reply") == "not_opened"
+                and enrollment.stage == RecipientStage.opened
+            ):
+                s.status = SendStatus.skipped
+                s.error = "skipped: recipient already opened (condition=not_opened)"
+                enqueue_next_step(db, enrollment, step)
+                db.commit()
+                return s
             template = step.template
             subject, body, fmt = render_email(db, template, contact, s)
-            in_reply_to, references, subject_override = _thread_context(db, enrollment)
+            in_reply_to, references, subject_override, prior_thread_id = _thread_context(
+                db, enrollment
+            )
             if subject_override is not None:
                 subject = subject_override
             db.flush()
@@ -341,6 +360,7 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
                 bcc=cf.get("_bcc"),
                 attachments=campaign.attachments or None,
                 unsubscribe_url=unsub_url,
+                gmail_thread_id=prior_thread_id,
             )
             s.gmail_message_id = msg_id
             s.gmail_thread_id = thread_id

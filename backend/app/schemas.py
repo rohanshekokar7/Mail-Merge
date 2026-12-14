@@ -74,6 +74,7 @@ class CampaignStepIn(BaseModel):
     order: int
     template_id: int
     day_offset: int = 0
+    condition: str = "no_reply"
 
 
 class CampaignStepOut(ORMBase):
@@ -81,6 +82,7 @@ class CampaignStepOut(ORMBase):
     order: int
     template_id: int
     day_offset: int
+    condition: str = "no_reply"
 
 
 class CampaignCreate(BaseModel):

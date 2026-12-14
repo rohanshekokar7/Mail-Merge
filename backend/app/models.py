@@ -172,6 +172,7 @@ class CampaignStep(Base):
     order: Mapped[int] = mapped_column(Integer, nullable=False)
     template_id: Mapped[int] = mapped_column(ForeignKey("templates.id"), nullable=False)
     day_offset: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    condition: Mapped[str] = mapped_column(String(32), nullable=False, default="no_reply")
 
     campaign: Mapped["Campaign"] = relationship(back_populates="steps")
     template: Mapped["Template"] = relationship()
@@ -267,6 +268,7 @@ class MailMergeDraft(Base):
     recipients: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     available_tags: Mapped[list[str]] = mapped_column(JSON, default=list)
     attachments: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON)
+    follow_ups: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 

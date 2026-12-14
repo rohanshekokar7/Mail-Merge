@@ -399,6 +399,13 @@ export interface MailMergeTestRequest {
   attachments?: MailMergeAttachment[];
 }
 
+export interface MailMergeFollowUpStep {
+  delay_days: number;
+  body_template: string;
+  subject_template?: string | null;
+  condition?: 'no_reply' | 'not_opened';
+}
+
 export interface MailMergeExecuteRequest {
   campaign_name?: string;
   subject_template: string;
@@ -415,6 +422,7 @@ export interface MailMergeExecuteRequest {
   draft_id?: number | null;
   sheet_url?: string | null;
   sheet_sync_enabled?: boolean;
+  follow_ups?: MailMergeFollowUpStep[];
 }
 
 export interface MailMergeDraftPayload {
@@ -438,6 +446,7 @@ export interface MailMergeDraftPayload {
     content_b64: string;
     size?: number;
   }> | null;
+  follow_ups?: MailMergeFollowUpStep[];
 }
 
 export interface MailMergeDraftItem {
@@ -455,6 +464,7 @@ export interface MailMergeDraftItem {
   available_tags: string[];
   recipients_count: number;
   attachments_count: number;
+  follow_ups_count?: number;
   recipients: Array<{
     email: string;
     name: string;
@@ -466,6 +476,7 @@ export interface MailMergeDraftItem {
     content_b64: string;
     size?: number;
   }>;
+  follow_ups?: MailMergeFollowUpStep[];
   created_at: string;
   updated_at: string;
 }
@@ -498,6 +509,7 @@ export interface MailMergeExecuteResponse {
   estimated_duration_label?: string;
   skipped: number;
   send_mode: 'immediate' | 'queue';
+  follow_up_steps?: number;
 }
 
 export interface MailMergeScheduleEstimate {

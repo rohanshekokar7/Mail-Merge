@@ -49,6 +49,7 @@ def send_email(
     bcc: list[str] | str | None = None,
     attachments: list[dict] | None = None,
     unsubscribe_url: str | None = None,
+    gmail_thread_id: str | None = None,
 ) -> tuple[str, str]:
     """Send an email via SMTP.
 
@@ -116,8 +117,17 @@ def send_email(
     msg["X-Mailer"] = "MailMerge Enterprise Suite"
 
     if in_reply_to:
-        msg["In-Reply-To"] = in_reply_to
-        msg["References"] = references or in_reply_to
+        fmt_irt = in_reply_to if in_reply_to.startswith("<") else f"<{in_reply_to}@{domain}>"
+        msg["In-Reply-To"] = fmt_irt
+        if references:
+            ref_tokens = [
+                tok if tok.startswith("<") else f"<{tok}@{domain}>"
+                for tok in references.split()
+                if tok.strip()
+            ]
+            msg["References"] = " ".join(ref_tokens) if ref_tokens else fmt_irt
+        else:
+            msg["References"] = fmt_irt
 
     # Prefer Gmail API over HTTPS when user connected via Google OAuth
     if creds.get("google_refresh_token"):
@@ -126,8 +136,9 @@ def send_email(
         gmail_id, thread_id = send_via_gmail_api(
             creds["google_refresh_token"],
             msg.as_bytes(),
+            thread_id=gmail_thread_id,
         )
-        return gmail_id or msg_id, thread_id or msg_id
+        return gmail_id or msg_id, thread_id or gmail_thread_id or msg_id
 
     all_recipients = [to_email] + cc_list + bcc_list
 
