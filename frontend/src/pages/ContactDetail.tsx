@@ -116,7 +116,7 @@ export default function ContactDetail() {
 
   if (isLoading || !contact) {
     return (
-      <div className="flex items-center gap-2 text-sm text-slate-500 py-8">
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl flex-1 flex items-center justify-center gap-2 text-sm text-slate-500 py-8">
         <Spinner /> Loading contact...
       </div>
     );
@@ -138,8 +138,8 @@ export default function ContactDetail() {
   };
 
   return (
-    <div className="w-full space-y-4 pb-8 animate-enter">
-      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm">
+    <div className="w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm shrink-0">
         <button
           type="button"
           onClick={() => navigate('/contacts')}
@@ -164,7 +164,7 @@ export default function ContactDetail() {
         <div className="text-xs text-slate-500 mt-0.5">{contact.email}</div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 shrink-0">
         <ContactFieldsCard
           contactId={contactId}
           initialName={contact.name || ''}
@@ -191,15 +191,15 @@ export default function ContactDetail() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 shrink-0">
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col">
+          <h2 className="text-sm font-semibold text-slate-900 mb-3 shrink-0">
             Merge Variables &amp; Custom Fields
           </h2>
           {Object.keys(customFields).length === 0 ? (
             <div className="text-xs text-slate-500">No custom fields stored.</div>
           ) : (
-            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-52 overflow-y-auto pr-1">
               {Object.entries(customFields).map(([k, v]) => (
                 <div key={k} className="bg-slate-50/70 border border-slate-200/70 rounded-lg p-2.5">
                   <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -214,12 +214,14 @@ export default function ContactDetail() {
           )}
         </div>
 
-        <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Campaign Enrollments</h2>
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex flex-col">
+          <h2 className="text-sm font-semibold text-slate-900 mb-3 shrink-0">
+            Campaign Enrollments
+          </h2>
           {!timeline?.enrollments?.length ? (
             <div className="text-xs text-slate-500">Not enrolled in any campaigns yet.</div>
           ) : (
-            <ul className="space-y-2">
+            <ul className="space-y-2 max-h-52 overflow-y-auto pr-1">
               {timeline.enrollments.map((e) => (
                 <li
                   key={e.id}
@@ -239,12 +241,14 @@ export default function ContactDetail() {
         </div>
       </div>
 
-      <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5">
-        <h2 className="text-sm font-semibold text-slate-900 mb-3">Engagement Timeline</h2>
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 flex-1 min-h-[220px] flex flex-col">
+        <h2 className="text-sm font-semibold text-slate-900 mb-3 shrink-0">Engagement Timeline</h2>
         {!timeline?.events?.length ? (
-          <div className="text-xs text-slate-500">No delivery or engagement events recorded yet.</div>
+          <div className="flex-1 flex items-center justify-center text-xs text-slate-500 py-6">
+            No delivery or engagement events recorded yet.
+          </div>
         ) : (
-          <ol className="space-y-3">
+          <ol className="space-y-3 flex-1 min-h-0 max-h-[380px] overflow-y-auto pr-1">
             {timeline.events.map((ev) => {
               const info = EVENT_LABEL[ev.type] || {
                 label: ev.type,

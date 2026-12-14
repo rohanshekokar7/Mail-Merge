@@ -91,8 +91,8 @@ export default function Contacts() {
   };
 
   return (
-    <div className="w-full space-y-4 pb-8 animate-enter">
-      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
         <div>
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
             CRM Contacts
@@ -110,7 +110,7 @@ export default function Contacts() {
       </div>
 
       {/* Filters */}
-      <div className="bg-white border border-slate-200/90 rounded-xl p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shadow-2xs">
+      <div className="bg-white border border-slate-200/90 rounded-xl p-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shadow-2xs shrink-0">
         <select
           value={stage}
           onChange={(e) => {
@@ -158,7 +158,7 @@ export default function Contacts() {
       </div>
 
       {selected.size > 0 ? (
-        <div className="bg-blue-50/80 border border-blue-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+        <div className="bg-blue-50/80 border border-blue-200 rounded-xl px-4 py-2 flex items-center justify-between gap-2 flex-wrap shrink-0">
           <div className="text-xs font-semibold text-[#0b57d0]">
             {selected.size} contact{selected.size === 1 ? '' : 's'} selected
           </div>
@@ -180,7 +180,7 @@ export default function Contacts() {
       ) : null}
 
       {isLoading ? (
-        <div className="flex items-center gap-2 text-sm text-slate-500 p-4">
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl flex-1 flex items-center justify-center gap-2 text-sm text-slate-500 p-8">
           <Spinner /> Loading contacts...
         </div>
       ) : !data || data.items.length === 0 ? (
@@ -189,11 +189,11 @@ export default function Contacts() {
           description="Try adjusting your stage/search filters or add a new contact."
         />
       ) : (
-        <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden flex-1 min-h-[360px] flex flex-col">
           {/* Desktop Table */}
-          <div className="hidden md:block overflow-x-auto">
+          <div className="hidden md:block flex-1 min-h-0 overflow-auto">
             <table className="min-w-full text-xs sm:text-sm">
-              <thead className="bg-slate-50/90 border-b border-slate-200">
+              <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200">
                 <tr>
                   <th className="px-4 py-3 text-left w-10">
                     <input type="checkbox" checked={allChecked} onChange={toggleAll} />
@@ -305,7 +305,7 @@ export default function Contacts() {
           </div>
 
           {/* Mobile Stacked Cards */}
-          <div className="md:hidden divide-y divide-slate-100">
+          <div className="md:hidden flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
             {data.items.map((c) => (
               <div
                 key={c.id}
@@ -377,7 +377,7 @@ function PaginationBar({
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 border-t border-slate-100 text-xs text-slate-600 bg-slate-50/50">
+    <div className="mt-auto shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-2.5 border-t border-slate-100 text-xs text-slate-600 bg-slate-50/70">
       <div>
         Showing <strong className="text-slate-900">{shown}</strong> of{' '}
         <strong className="text-slate-900">{total}</strong>

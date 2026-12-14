@@ -59,7 +59,7 @@ function RecipientTimeline({
       {data.sends.length === 0 ? (
         <div className="text-xs text-slate-500">No sends scheduled for this recipient.</div>
       ) : (
-        <ol className="space-y-2">
+        <ol className="space-y-2 max-h-72 overflow-y-auto pr-1">
           {data.sends.map((s) => (
             <li
               key={s.send_id}
@@ -191,8 +191,8 @@ function RecipientsSection({ campaignId }: { campaignId: number }) {
   };
 
   return (
-    <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
-      <div className="px-4 py-3.5 border-b border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden flex-1 min-h-[320px] flex flex-col">
+      <div className="px-4 py-2.5 border-b border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 shrink-0">
         <div>
           <div className="text-sm font-semibold text-slate-900">
             Recipients &amp; Delivery Log
@@ -248,17 +248,17 @@ function RecipientsSection({ campaignId }: { campaignId: number }) {
       </div>
 
       {isLoading ? (
-        <div className="p-6 flex items-center gap-2 text-sm text-slate-500">
+        <div className="flex-1 p-8 flex items-center justify-center gap-2 text-sm text-slate-500">
           <Spinner /> Loading recipients...
         </div>
       ) : filtered.length === 0 ? (
-        <div className="p-8 text-xs text-slate-500 text-center">
+        <div className="flex-1 p-10 flex items-center justify-center text-xs text-slate-500 text-center">
           No matching recipients found.
         </div>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="flex-1 min-h-0 overflow-auto">
           <table className="min-w-full text-xs sm:text-sm">
-            <thead className="bg-slate-50/90 border-b border-slate-200">
+            <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200">
               <tr>
                 <th className="px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   Recipient
@@ -695,7 +695,7 @@ export default function CampaignDetail() {
 
   if (isLoading || !campaign) {
     return (
-      <div className="flex items-center gap-2 text-sm text-slate-500 py-8">
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl flex-1 flex items-center justify-center gap-2 text-sm text-slate-500 py-8">
         <Spinner /> Loading report...
       </div>
     );
@@ -709,9 +709,9 @@ export default function CampaignDetail() {
   const progressPct = csvTotal > 0 ? Math.min(100, Math.round((sentCount / csvTotal) * 100)) : 0;
 
   return (
-    <div className="w-full space-y-4 pb-8 animate-enter">
+    <div className="w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
       {/* Header Card */}
-      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
         <div>
           <button
             type="button"
@@ -890,7 +890,7 @@ export default function CampaignDetail() {
       {campaign.status === 'draft' && <DraftCampaignBuilder campaign={campaign} />}
 
       {/* Core Mail Merge Metrics */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 shrink-0">
         <StatCard label="Total Recipients" value={csvTotal} sub="Enrolled contacts" accent="slate" />
         <StatCard
           label="Emails Sent"

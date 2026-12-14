@@ -108,9 +108,9 @@ export default function Campaigns() {
     v === undefined ? '0.0%' : `${(v * 100).toFixed(1)}%`;
 
   return (
-    <div className="w-full space-y-4 pb-8 animate-enter">
+    <div className="w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
       {/* Header */}
-      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
         <div>
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
             Campaigns
@@ -128,7 +128,7 @@ export default function Campaigns() {
       </div>
 
       {/* Filter Bar */}
-      <div className="bg-white border border-slate-200/90 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs">
+      <div className="bg-white border border-slate-200/90 rounded-xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs shrink-0">
         <div className="flex items-center gap-1.5 flex-wrap">
           {(['all', 'active', 'paused', 'draft'] as const).map((st) => (
             <button
@@ -156,7 +156,7 @@ export default function Campaigns() {
       </div>
 
       {isLoading ? (
-        <div className="flex items-center gap-2 text-sm text-slate-500 p-4">
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl flex-1 flex items-center justify-center gap-2 text-sm text-slate-500 p-8">
           <Spinner /> Loading campaigns...
         </div>
       ) : filtered.length === 0 ? (
@@ -173,11 +173,11 @@ export default function Campaigns() {
           }
         />
       ) : (
-        <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden flex-1 min-h-[360px] flex flex-col">
           {/* Desktop Table */}
-          <div className="hidden md:block overflow-x-auto">
+          <div className="hidden md:block flex-1 min-h-0 overflow-auto">
             <table className="min-w-full text-xs sm:text-sm">
-              <thead className="bg-slate-50/90 border-b border-slate-200">
+              <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200">
                 <tr>
                   <th className="px-4 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                     Name
@@ -269,7 +269,7 @@ export default function Campaigns() {
           </div>
 
           {/* Mobile Stacked Cards */}
-          <div className="md:hidden divide-y divide-slate-100">
+          <div className="md:hidden flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
             {filtered.map((c) => (
               <div
                 key={c.id}
@@ -308,6 +308,14 @@ export default function Campaigns() {
                 </div>
               </div>
             ))}
+          </div>
+
+          <div className="mt-auto px-4 py-2.5 border-t border-slate-100 bg-slate-50/60 text-xs text-slate-500 flex items-center justify-between shrink-0">
+            <span>
+              Showing <strong className="text-slate-800">{filtered.length}</strong> campaign
+              {filtered.length === 1 ? '' : 's'}
+            </span>
+            <span className="text-[11px] text-slate-400">Click any row for full delivery report</span>
           </div>
         </div>
       )}

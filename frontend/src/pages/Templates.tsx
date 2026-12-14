@@ -130,8 +130,8 @@ export default function Templates() {
   });
 
   return (
-    <div className="w-full space-y-4 pb-8 animate-enter">
-      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
         <div>
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
             E-Cell IIT Kharagpur Outreach Templates
@@ -150,7 +150,7 @@ export default function Templates() {
 
       {/* Category Filter Pills */}
       {templates && templates.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">
           {availableCategories.map((cat) => {
             const isActive = selectedCategory === cat.name;
             return (
@@ -182,7 +182,7 @@ export default function Templates() {
       )}
 
       {isLoading ? (
-        <div className="flex items-center gap-2 text-sm text-slate-500 p-4">
+        <div className="surface-card bg-white border border-slate-200/90 rounded-xl flex-1 flex items-center justify-center gap-2 text-sm text-slate-500 p-8">
           <Spinner /> Loading templates...
         </div>
       ) : !templates || templates.length === 0 ? (
@@ -199,9 +199,9 @@ export default function Templates() {
           }
         />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden flex flex-col max-h-[75dvh]">
-            <div className="p-3 border-b border-slate-200/80 space-y-2">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 flex-1 min-h-[440px] lg:h-[calc(100dvh-176px)]">
+          <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden flex flex-col min-h-[280px] max-h-[55dvh] lg:max-h-none lg:h-full">
+            <div className="p-3 border-b border-slate-200/80 space-y-2 shrink-0">
               <div className="text-xs font-semibold text-slate-900">
                 Saved Templates ({filteredTemplates.length})
               </div>
@@ -213,7 +213,7 @@ export default function Templates() {
                 className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-[#0b57d0]"
               />
             </div>
-            <ul className="divide-y divide-slate-100 overflow-y-auto flex-1">
+            <ul className="divide-y divide-slate-100 overflow-y-auto flex-1 min-h-0">
               {filteredTemplates.map((t) => (
                 <li key={t.id}>
                   <button
@@ -239,8 +239,8 @@ export default function Templates() {
             </ul>
           </div>
 
-          <div className="lg:col-span-2 surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200/80 flex items-center justify-between gap-2 flex-wrap">
+          <div className="lg:col-span-2 surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden flex flex-col min-h-[420px] lg:h-full">
+            <div className="px-4 py-2.5 border-b border-slate-200/80 flex items-center justify-between gap-2 flex-wrap shrink-0">
               <div className="text-xs font-semibold text-slate-900">Live Template Preview</div>
               <div className="flex items-center gap-2 flex-wrap">
                 <select
@@ -314,16 +314,16 @@ export default function Templates() {
               </div>
             </div>
             {activeId === null ? (
-              <div className="p-8 text-xs text-slate-500 text-center">
+              <div className="flex-1 flex items-center justify-center p-8 text-xs text-slate-500 text-center">
                 Select a template to inspect its rendered output.
               </div>
             ) : previewLoading ? (
-              <div className="p-8 flex items-center gap-2 text-xs text-slate-500">
+              <div className="flex-1 flex items-center justify-center p-8 gap-2 text-xs text-slate-500">
                 <Spinner /> Rendering preview...
               </div>
             ) : preview ? (
-              <div>
-                <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70">
+              <div className="flex-1 min-h-0 flex flex-col">
+                <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70 shrink-0">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                     Subject
                   </div>
@@ -332,19 +332,21 @@ export default function Templates() {
                   </div>
                 </div>
                 {preview.format === 'plaintext' ? (
-                  <pre className="p-4 text-xs text-slate-800 whitespace-pre-wrap font-mono max-h-[540px] overflow-auto">
+                  <pre className="p-4 text-xs text-slate-800 whitespace-pre-wrap font-mono flex-1 min-h-[300px] overflow-auto">
                     {preview.html}
                   </pre>
                 ) : (
                   <iframe
                     title="template-preview"
                     srcDoc={preview.html}
-                    className="w-full h-[520px] border-0"
+                    className="w-full flex-1 min-h-[340px] border-0"
                   />
                 )}
               </div>
             ) : (
-              <div className="p-6 text-xs text-rose-600">Failed to render preview.</div>
+              <div className="flex-1 flex items-center justify-center p-6 text-xs text-rose-600">
+                Failed to render preview.
+              </div>
             )}
           </div>
         </div>
@@ -447,6 +449,7 @@ function TemplateEditorModal({
   return (
     <Modal
       open={open}
+      size="xl"
       onClose={onClose}
       title={isEdit ? 'Edit Template' : 'New Template'}
       footer={
@@ -467,9 +470,9 @@ function TemplateEditorModal({
         </>
       }
     >
-      <div className="space-y-3">
+      <div className="flex-1 min-h-0 flex flex-col gap-3">
         {fileBackedNoBody ? (
-          <div className="bg-amber-50 border border-amber-200 text-amber-800 p-2.5 rounded-lg text-xs">
+          <div className="bg-amber-50 border border-amber-200 text-amber-800 p-2.5 rounded-lg text-xs shrink-0">
             This template body is loaded from disk ({template?.file_path}). Saving a body here overrides the file.
           </div>
         ) : null}
@@ -529,13 +532,13 @@ function TemplateEditorModal({
             </label>
           </div>
         </div>
-        <div>
+        <div className="flex-1 min-h-0 flex flex-col">
           <label className="block text-xs font-semibold text-slate-700 mb-1">Body</label>
           <textarea
             value={body}
             onChange={(e) => setBody(e.target.value)}
-            rows={11}
-            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none focus:border-[#0b57d0]"
+            rows={12}
+            className="w-full flex-1 min-h-[220px] px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none focus:border-[#0b57d0] resize-y"
             placeholder={
               format === 'plaintext'
                 ? 'Hi {{ name }},\n\nThanks for connecting...\n'
