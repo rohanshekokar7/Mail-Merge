@@ -88,7 +88,7 @@ export default function App() {
   return (
     <div className="h-[100dvh] flex flex-col workspace-ambient overflow-hidden">
       {/* Top Header Bar */}
-      <header className="relative z-30 h-16 shrink-0 bg-white/95 backdrop-blur-md px-3 sm:px-4 lg:px-5 flex items-center justify-between gap-3 border-b border-slate-200/85 select-none shadow-2xs">
+      <header className="relative z-30 h-14 shrink-0 bg-white/95 backdrop-blur-md px-3 sm:px-4 flex items-center justify-between gap-3 border-b border-slate-200/85 select-none shadow-2xs">
         {/* Left: Hamburger (Mobile/Tablet) + Collapse Toggle (Desktop) + Brand */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
@@ -410,8 +410,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Active View Canvas (tight edge padding for maximum workspace clarity) */}
-        <main className="flex-1 min-w-0 px-3 py-3 sm:px-4 sm:py-4 lg:px-5 lg:py-4 overflow-y-auto">
+        {/* Active View Canvas (full-screen flex column with tight balanced bezel) */}
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col px-2.5 py-2 sm:px-3.5 sm:py-2.5 lg:px-4 lg:py-2.5 overflow-y-auto">
           <Outlet />
         </main>
       </div>

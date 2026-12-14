@@ -174,7 +174,7 @@ export default function GmailComposer({
   };
 
   return (
-    <div className="flex flex-col flex-1 h-full min-h-0 gap-1.5 p-2 sm:p-3">
+    <div className="flex flex-col flex-1 h-full min-h-0 gap-1.5 p-2 sm:p-2.5">
       {/* Clean Formatting Toolbar */}
       <div className="flex items-center justify-between gap-2 pb-1 overflow-x-auto">
         <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider shrink-0">
@@ -274,7 +274,7 @@ export default function GmailComposer({
             onFocus={onFocus}
             onChange={(e) => onChange(e.target.value)}
             placeholder={placeholder}
-            className="w-full flex-1 h-full p-3 font-sans text-xs text-slate-800 leading-relaxed outline-none border-none resize-none min-h-[200px] bg-white overflow-y-auto"
+            className="w-full flex-1 h-full p-3 font-sans text-xs text-slate-800 leading-relaxed outline-none border-none resize-none min-h-[150px] bg-white overflow-y-auto"
           />
         ) : isCodeView ? (
           <textarea
@@ -282,7 +282,7 @@ export default function GmailComposer({
             onFocus={onFocus}
             onChange={(e) => onChange(e.target.value)}
             placeholder="<p>Write your email HTML here...</p>"
-            className="w-full flex-1 h-full p-3 font-mono text-xs text-slate-800 leading-relaxed outline-none border-none bg-slate-50/50 resize-none min-h-[200px] overflow-y-auto"
+            className="w-full flex-1 h-full p-3 font-mono text-xs text-slate-800 leading-relaxed outline-none border-none bg-slate-50/50 resize-none min-h-[150px] overflow-y-auto"
           />
         ) : (
           <div
@@ -298,7 +298,7 @@ export default function GmailComposer({
             onKeyUp={saveSelection}
             onMouseUp={saveSelection}
             onInput={handleInput}
-            className="gmail-editor-content flex-1 h-full p-3.5 outline-none text-slate-800 text-[14px] leading-relaxed min-h-[200px] overflow-y-auto select-text bg-white"
+            className="gmail-editor-content flex-1 h-full p-3 sm:p-3.5 outline-none text-slate-800 text-[14px] leading-relaxed min-h-[150px] overflow-y-auto select-text bg-white"
           />
         )}
       </div>

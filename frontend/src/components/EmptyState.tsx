@@ -5,11 +5,22 @@ interface EmptyStateProps {
   description?: string;
   action?: ReactNode;
   icon?: ReactNode;
+  fullHeight?: boolean;
 }
 
-export default function EmptyState({ title, description, action, icon }: EmptyStateProps) {
+export default function EmptyState({
+  title,
+  description,
+  action,
+  icon,
+  fullHeight = true,
+}: EmptyStateProps) {
   return (
-    <div className="surface-card bg-white rounded-xl border border-slate-200/90 p-8 sm:p-10 text-center animate-enter">
+    <div
+      className={`surface-card bg-white rounded-xl border border-slate-200/90 p-8 sm:p-10 text-center animate-enter ${
+        fullHeight ? 'flex-1 min-h-[300px] flex flex-col items-center justify-center' : ''
+      }`}
+    >
       <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-500 mx-auto mb-3 flex items-center justify-center">
         {icon || (
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
