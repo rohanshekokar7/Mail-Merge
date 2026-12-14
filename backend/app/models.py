@@ -98,6 +98,7 @@ class Template(Base):
     subject_template: Mapped[str] = mapped_column(String(512), nullable=False)
     body: Mapped[Optional[str]] = mapped_column(Text)
     format: Mapped[str] = mapped_column(String(16), nullable=False, default="html")
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="General")
 
 
 class UserRole(str, enum.Enum):

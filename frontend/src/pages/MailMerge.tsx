@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   listCampaigns,
+  listTemplates,
   executeMailMerge,
   sendTestMailMerge,
   deleteCampaign,
@@ -28,6 +29,7 @@ import type {
   MailMergeFollowUpStep,
   SpamAnalysisResponse,
   Stage,
+  Template,
   VerifyRecipientsResponse,
 } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -329,7 +331,10 @@ export default function MailMerge() {
   const [activeStepTab, setActiveStepTab] = useState<number>(0);
 
   const [activeField, setActiveField] = useState<'subject' | 'body'>('body');
-  const [helperDrawer, setHelperDrawer] = useState<'none' | 'fallback' | 'spintax'>('none');
+  const [helperDrawer, setHelperDrawer] = useState<
+    'none' | 'fallback' | 'spintax' | 'templates'
+  >('none');
+  const [templateCatFilter, setTemplateCatFilter] = useState<string>('All');
   const [fallbackTagKey, setFallbackTagKey] = useState<string>('name');
   const [fallbackDefaultVal, setFallbackDefaultVal] = useState<string>('there');
   const [customSpintaxInput, setCustomSpintaxInput] = useState<string>(
@@ -385,6 +390,11 @@ export default function MailMerge() {
     queryKey: ['mail-merge-drafts'],
     queryFn: listMailMergeDrafts,
     refetchInterval: 20000,
+  });
+
+  const { data: reusableTemplates = [] } = useQuery<Template[]>({
+    queryKey: ['templates'],
+    queryFn: listTemplates,
   });
 
   const { data: inboxReplies = [], isLoading: isInboxLoading } = useQuery({
@@ -534,6 +544,45 @@ export default function MailMerge() {
     setPreviewIdx(0);
     setMobileComposeTab('compose');
   }, []);
+
+  // Pick up any template launched via "Use in Mail Merge" from /templates
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('mailmerge_preload_template');
+      if (!raw) return;
+      sessionStorage.removeItem('mailmerge_preload_template');
+      const tpl = JSON.parse(raw);
+      prepareFreshDraftSession();
+      setSubject(tpl.subject || '');
+      setBody(tpl.body || DEFAULT_BODY_HTML);
+      setIsComposeOpen(true);
+      setIsMaximized(true);
+      setIsMinimized(false);
+      showToastMessage(`Loaded template "${tpl.name || 'Template'}" into Composer`, 'info', 4000);
+    } catch {
+      // ignore
+    }
+  }, [prepareFreshDraftSession, showToastMessage]);
+
+  const applyTemplateToComposer = (tpl: Template) => {
+    const tplBody = tpl.body || DEFAULT_BODY_HTML;
+    if (activeStepTab === 0) {
+      setSubject(tpl.subject_template || '');
+      setBody(tplBody);
+    } else {
+      setFollowUps((prev) =>
+        prev.map((it, idx) =>
+          idx === activeStepTab - 1 ? { ...it, body_template: tplBody } : it,
+        ),
+      );
+    }
+    setHelperDrawer('none');
+    showToastMessage(
+      `Applied "${tpl.name}" to Step ${activeStepTab + 1}`,
+      'success',
+      3500,
+    );
+  };
 
   // Build current draft payload snapshot
   const latestDraftPayloadRef = useRef<MailMergeDraftPayload | null>(null);
@@ -3200,6 +3249,23 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
+                            onClick={() =>
+                              setHelperDrawer((cur) =>
+                                cur === 'templates' ? 'none' : 'templates',
+                              )
+                            }
+                            className={`px-2.5 py-0.5 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                              helperDrawer === 'templates'
+                                ? 'bg-[#0b57d0] text-white border-[#0b57d0]'
+                                : 'bg-blue-50/80 text-[#0b57d0] border-blue-200 hover:bg-blue-100'
+                            }`}
+                            title="Load a curated E-Cell IIT Kharagpur template into the current step"
+                          >
+                            E-Cell Templates ({reusableTemplates.length})
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => {
                               if (!availableTags.includes(fallbackTagKey)) {
                                 setFallbackTagKey(availableTags[0] || 'name');
@@ -3232,6 +3298,61 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                           </button>
                         </div>
                       </div>
+
+                      {helperDrawer === 'templates' && (
+                        <div className="pt-1.5 border-t border-slate-200/80 space-y-2 text-xs">
+                          <div className="flex items-center justify-between gap-2 overflow-x-auto">
+                            <div className="flex items-center gap-1 shrink-0">
+                              {[
+                                'All',
+                                'Startup Outreach',
+                                'Speaker & Jury',
+                                'Alumni Approach',
+                                'Associations & EAD',
+                                'VC & Sponsorship',
+                                'Follow-Up Sequences',
+                              ].map((cat) => (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() => setTemplateCatFilter(cat)}
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border cursor-pointer shrink-0 ${
+                                    templateCatFilter === cat
+                                      ? 'bg-slate-900 text-white border-slate-900'
+                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {cat}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                            {reusableTemplates
+                              .filter(
+                                (t) =>
+                                  templateCatFilter === 'All' ||
+                                  (t.category || 'General') === templateCatFilter,
+                              )
+                              .map((tpl) => (
+                                <button
+                                  key={tpl.id}
+                                  type="button"
+                                  onClick={() => applyTemplateToComposer(tpl)}
+                                  className="p-2 rounded-lg bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 text-left transition-colors cursor-pointer"
+                                >
+                                  <div className="text-[11px] font-semibold text-slate-900 truncate">
+                                    {tpl.name}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                                    {tpl.category || 'General'} • {tpl.subject_template}
+                                  </div>
+                                </button>
+                              ))}
+                          </div>
+                        </div>
+                      )}
 
                       {helperDrawer === 'fallback' && (
                         <div className="pt-1 border-t border-slate-200/70 flex flex-wrap items-center gap-2 text-xs">

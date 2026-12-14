@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import Template, Contact
 from ..schemas import TemplateCreate, TemplateUpdate, TemplateOut, PreviewOut
-from ..campaigns.render import render_preview
+from ..campaigns.render import TEMPLATES_DIR, render_preview
 from pydantic import BaseModel
 
 
@@ -43,6 +43,7 @@ def create_template(payload: TemplateCreate, db: Session = Depends(get_db)):
         subject_template=payload.subject_template,
         body=body,
         format=fmt,
+        category=(payload.category or "General").strip() or "General",
         file_path=file_path,
     )
     db.add(t)
@@ -54,15 +55,33 @@ def create_template(payload: TemplateCreate, db: Session = Depends(get_db)):
 _GENERATED_MERGE_TPL_RE = re.compile(r"^Mail Merge: .* \[[0-9a-f]{8}\]$")
 
 
+def _hydrate_file_body(t: Template) -> Template:
+    if not t.body and t.file_path:
+        disk_file = TEMPLATES_DIR / t.file_path
+        if disk_file.exists():
+            try:
+                t.body = disk_file.read_text(encoding="utf-8")
+            except Exception:
+                pass
+    return t
+
+
 @router.get("", response_model=list[TemplateOut])
 def list_templates(
     include_generated: bool = Query(False),
+    category: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    rows = db.scalars(select(Template).order_by(Template.id.desc())).all()
-    if include_generated:
-        return rows
-    return [t for t in rows if not _GENERATED_MERGE_TPL_RE.match(t.name or "")]
+    q = select(Template).order_by(Template.category.asc(), Template.id.asc())
+    if category and category.strip():
+        q = q.where(Template.category == category.strip())
+    rows = db.scalars(q).all()
+    filtered = (
+        rows
+        if include_generated
+        else [t for t in rows if not _GENERATED_MERGE_TPL_RE.match(t.name or "")]
+    )
+    return [_hydrate_file_body(t) for t in filtered]
 
 
 @router.get("/{template_id}", response_model=TemplateOut)
@@ -70,7 +89,7 @@ def get_template(template_id: int, db: Session = Depends(get_db)):
     t = db.get(Template, template_id)
     if not t:
         raise HTTPException(404, "template not found")
-    return t
+    return _hydrate_file_body(t)
 
 
 @router.patch("/{template_id}", response_model=TemplateOut)
@@ -86,6 +105,8 @@ def update_template(template_id: int, payload: TemplateUpdate, db: Session = Dep
         t.body = payload.body
     if payload.format is not None:
         t.format = _validate_format(payload.format)
+    if payload.category is not None:
+        t.category = payload.category.strip() or "General"
     db.commit()
     db.refresh(t)
     return t
@@ -110,6 +131,7 @@ def duplicate_template(
         subject_template=src.subject_template,
         body=src.body,
         format=src.format,
+        category=src.category or "General",
         file_path=src.file_path,
     )
     db.add(dup)
@@ -142,6 +164,20 @@ def preview(
         if not c:
             raise HTTPException(404, "contact not found")
     else:
-        c = Contact(email="preview@example.com", name="Preview", custom_fields={})
+        c = Contact(
+            email="ananya@kgplabs.in",
+            name="Ananya Sharma",
+            custom_fields={
+                "poc": "Ananya",
+                "company_name": "KGP Labs",
+                "company": "KGP Labs",
+                "role": "Co-founder",
+                "city": "Bengaluru",
+                "college": "NIT Surathkal",
+                "batch": "2018",
+                "sector": "DeepTech & AI",
+                "track": "Early-Stage Venture",
+            },
+        )
     subject, body = render_preview(t, c)
     return PreviewOut(subject=subject, html=body, format=(t.format or "html"))

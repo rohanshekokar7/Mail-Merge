@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import {
   createTemplate,
   deleteTemplate,
@@ -14,7 +15,18 @@ import Spinner from '../components/Spinner';
 import EmptyState from '../components/EmptyState';
 import type { Template, TemplateFormat } from '../types';
 
+const TEMPLATE_CATEGORIES = [
+  'Startup Outreach',
+  'Speaker & Jury',
+  'Alumni Approach',
+  'Associations & EAD',
+  'VC & Sponsorship',
+  'Follow-Up Sequences',
+  'General',
+];
+
 export default function Templates() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { data: templates, isLoading } = useQuery({
     queryKey: ['templates'],
@@ -29,19 +41,47 @@ export default function Templates() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [contactId, setContactId] = useState<number | ''>('');
   const [search, setSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [addOpen, setAddOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+
+  const availableCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of templates || []) {
+      const cat = t.category || 'General';
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+    const ordered: Array<{ name: string; count: number }> = [
+      { name: 'All', count: (templates || []).length },
+    ];
+    for (const preset of TEMPLATE_CATEGORIES) {
+      const cnt = counts.get(preset);
+      if (cnt) {
+        ordered.push({ name: preset, count: cnt });
+        counts.delete(preset);
+      }
+    }
+    for (const [cat, cnt] of counts.entries()) {
+      ordered.push({ name: cat, count: cnt });
+    }
+    return ordered;
+  }, [templates]);
 
   const filteredTemplates = useMemo(() => {
     const list = templates || [];
     const q = search.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (t) =>
+    return list.filter((t) => {
+      if (selectedCategory !== 'All' && (t.category || 'General') !== selectedCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         t.name.toLowerCase().includes(q) ||
-        t.subject_template.toLowerCase().includes(q),
-    );
-  }, [templates, search]);
+        t.subject_template.toLowerCase().includes(q) ||
+        (t.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [templates, search, selectedCategory]);
 
   const activeId =
     selectedId !== null
@@ -94,10 +134,10 @@ export default function Templates() {
       <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
-            Email Templates
+            E-Cell IIT Kharagpur Outreach Templates
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Reusable HTML and plaintext templates with Jinja2 personalization variables
+            Curated startup, speaker, alumni, EAD association, sponsorship, and follow-up templates with Spintax and fallback merge filters
           </p>
         </div>
         <button
@@ -107,6 +147,39 @@ export default function Templates() {
           New Template
         </button>
       </div>
+
+      {/* Category Filter Pills */}
+      {templates && templates.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {availableCategories.map((cat) => {
+            const isActive = selectedCategory === cat.name;
+            return (
+              <button
+                key={cat.name}
+                type="button"
+                onClick={() => {
+                  setSelectedCategory(cat.name);
+                  setSelectedId(null);
+                }}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer shrink-0 flex items-center gap-1.5 ${
+                  isActive
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <span>{cat.name}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
+                    isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {cat.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {isLoading ? (
         <div className="flex items-center gap-2 text-sm text-slate-500 p-4">
@@ -154,9 +227,9 @@ export default function Templates() {
                     <div className="text-xs font-semibold text-slate-900 truncate">
                       {t.name}
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2">
-                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 uppercase text-[10px] font-semibold">
-                        {t.format}
+                    <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5">
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 text-[#0b57d0] text-[10px] font-semibold shrink-0">
+                        {t.category || 'General'}
                       </span>
                       <span className="truncate">{t.subject_template}</span>
                     </div>
@@ -186,6 +259,27 @@ export default function Templates() {
                 </select>
                 {activeTemplate ? (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          sessionStorage.setItem(
+                            'mailmerge_preload_template',
+                            JSON.stringify({
+                              name: activeTemplate.name,
+                              subject: activeTemplate.subject_template,
+                              body: activeTemplate.body || preview?.html || '',
+                            }),
+                          );
+                        } catch {
+                          // ignore storage errors
+                        }
+                        navigate('/');
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-lg shadow-2xs cursor-pointer"
+                    >
+                      Use in Mail Merge
+                    </button>
                     <button
                       onClick={() => setEditOpen(true)}
                       className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
@@ -287,6 +381,7 @@ function TemplateEditorModal({
 }) {
   const isEdit = !!template;
   const [name, setName] = useState('');
+  const [category, setCategory] = useState('Startup Outreach');
   const [subject, setSubject] = useState('');
   const [format, setFormat] = useState<TemplateFormat>('html');
   const [body, setBody] = useState('');
@@ -296,11 +391,13 @@ function TemplateEditorModal({
     if (!open) return;
     if (template) {
       setName(template.name);
+      setCategory(template.category || 'General');
       setSubject(template.subject_template);
       setFormat(template.format);
       setBody(template.body || '');
     } else {
       setName('');
+      setCategory('Startup Outreach');
       setSubject('');
       setFormat('html');
       setBody('');
@@ -316,6 +413,7 @@ function TemplateEditorModal({
       if (isEdit && template) {
         return updateTemplate(template.id, {
           name: name.trim(),
+          category,
           subject_template: subject.trim(),
           body,
           format,
@@ -323,6 +421,7 @@ function TemplateEditorModal({
       }
       return createTemplate({
         name: name.trim(),
+        category,
         subject_template: subject.trim(),
         body,
         format,
@@ -374,14 +473,30 @@ function TemplateEditorModal({
             This template body is loaded from disk ({template?.file_path}). Saving a body here overrides the file.
           </div>
         ) : null}
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Name</label>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Name</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:border-[#0b57d0]"
+            >
+              {TEMPLATE_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1">Subject</label>

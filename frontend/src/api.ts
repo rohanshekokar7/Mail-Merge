@@ -142,6 +142,7 @@ export const createTemplate = (body: {
   subject_template: string;
   body?: string;
   format?: 'html' | 'plaintext';
+  category?: string;
   file_path?: string;
 }) => http.post<Template>('/api/templates', body).then((r) => r.data);
 
@@ -152,6 +153,7 @@ export const updateTemplate = (
     subject_template?: string;
     body?: string;
     format?: 'html' | 'plaintext';
+    category?: string;
   },
 ) => http.patch<Template>(`/api/templates/${id}`, body).then((r) => r.data);
 

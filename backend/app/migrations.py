@@ -35,6 +35,7 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("mail_merge_drafts", "sheet_sync_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
     ("campaign_steps", "condition", "VARCHAR(32) NOT NULL DEFAULT 'no_reply'"),
     ("mail_merge_drafts", "follow_ups", "TEXT"),
+    ("templates", "category", "VARCHAR(64) NOT NULL DEFAULT 'General'"),
 ]
 
 

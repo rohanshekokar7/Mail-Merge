@@ -48,6 +48,7 @@ export interface Template {
   subject_template: string;
   body?: string | null;
   format: TemplateFormat;
+  category?: string;
   created_at?: string;
 }
 

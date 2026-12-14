@@ -50,6 +50,7 @@ class TemplateCreate(BaseModel):
     subject_template: str
     body: Optional[str] = None
     format: str = "html"
+    category: str = "General"
     file_path: Optional[str] = None
 
 
@@ -58,6 +59,7 @@ class TemplateUpdate(BaseModel):
     subject_template: Optional[str] = None
     body: Optional[str] = None
     format: Optional[str] = None
+    category: Optional[str] = None
 
 
 class TemplateOut(ORMBase):
@@ -67,6 +69,7 @@ class TemplateOut(ORMBase):
     subject_template: str
     body: Optional[str] = None
     format: str = "html"
+    category: str = "General"
 
 
 # Campaign
