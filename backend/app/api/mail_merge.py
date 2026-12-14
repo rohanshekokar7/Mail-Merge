@@ -36,6 +36,12 @@ from ..gmail.sheets import (
 from ..campaigns.scheduler import blast_pending_sends, send_one_now, _sends_today
 from ..campaigns.enroll import _jittered_send_at
 from ..campaigns.render import render_preview
+from ..campaigns.spintax import (
+    build_string_jinja_env,
+    count_spintax_combinations,
+    find_fallback_guarded_variables,
+    resolve_spintax,
+)
 from ..campaigns.window import compute_safe_schedule_plan
 from ..crm.stages import set_stage
 from ..settings_store import resolve_base_url, resolve_daily_send_cap
@@ -50,10 +56,7 @@ router = APIRouter(prefix="/api/mail-merge", tags=["mail-merge"])
 
 
 def _string_env(autoescape: bool = False) -> Environment:
-    return Environment(
-        loader=BaseLoader(),
-        autoescape=select_autoescape(["html", "xml"]) if autoescape else False,
-    )
+    return build_string_jinja_env(autoescape=autoescape)
 
 
 def _detect_template_variables(template_str: str) -> set[str]:
@@ -69,24 +72,25 @@ def _detect_template_variables(template_str: str) -> set[str]:
 
 
 def _build_context(recipient_data: dict[str, Any], base_url: Optional[str] = None) -> dict[str, Any]:
-    email_val = str(recipient_data.get("email", "") or "")
+    email_val = str(recipient_data.get("email", "") or "").strip()
+    raw_name = recipient_data.get("name", "")
     ctx = {
         "email": email_val,
-        "name": recipient_data.get("name", ""),
+        "name": raw_name.strip() if isinstance(raw_name, str) else (raw_name or ""),
         "unsubscribe_keyword": settings.UNSUBSCRIBE_KEYWORD,
         "unsubscribe_url": build_unsubscribe_url(
             base_url or settings.BASE_URL, email=email_val or "recipient@example.com"
         ),
     }
-    # Add all custom fields or root keys
+    # Add all custom fields or root keys (trimming whitespace-only blank cells so `or` fallbacks fire)
     for k, v in recipient_data.items():
         if k not in ctx and v is not None:
-            ctx[k] = v
+            ctx[k] = v.strip() if isinstance(v, str) else v
     custom_fields = recipient_data.get("custom_fields")
     if isinstance(custom_fields, dict):
         for k, v in custom_fields.items():
             if v is not None:
-                ctx[k] = v
+                ctx[k] = v.strip() if isinstance(v, str) else v
     return ctx
 
 
@@ -103,6 +107,7 @@ class MailMergePreviewResponse(BaseModel):
     format: str
     detected_variables: list[str]
     missing_variables: list[str]
+    spintax_variations: int = 1
     error: Optional[str] = None
 
 
@@ -116,14 +121,34 @@ def preview_mail_merge(payload: MailMergePreviewRequest):
     body_vars = _detect_template_variables(payload.body_template)
     all_vars = sorted(subject_vars.union(body_vars))
 
-    missing = [v for v in all_vars if v not in ctx or ctx[v] == "" or ctx[v] is None]
+    guarded = find_fallback_guarded_variables(
+        payload.subject_template
+    ) | find_fallback_guarded_variables(payload.body_template)
+
+    missing = [
+        v
+        for v in all_vars
+        if v not in guarded and (v not in ctx or str(ctx[v]).strip() == "" or ctx[v] is None)
+    ]
+    spintax_total = min(
+        100_000,
+        count_spintax_combinations(payload.subject_template)
+        * count_spintax_combinations(payload.body_template),
+    )
 
     try:
+        seed_base = str(ctx.get("email") or "preview")
         env_subject = _string_env(autoescape=False)
-        rendered_subject = env_subject.from_string(payload.subject_template).render(**ctx)
+        rendered_subject = resolve_spintax(
+            env_subject.from_string(payload.subject_template).render(**ctx),
+            seed_key=f"subj:{seed_base}",
+        )
 
         env_body = _string_env(autoescape=(fmt == "html"))
-        rendered_body = env_body.from_string(payload.body_template).render(**ctx)
+        rendered_body = resolve_spintax(
+            env_body.from_string(payload.body_template).render(**ctx),
+            seed_key=f"body:{seed_base}",
+        )
 
         return MailMergePreviewResponse(
             subject=rendered_subject,
@@ -131,6 +156,7 @@ def preview_mail_merge(payload: MailMergePreviewRequest):
             format=fmt,
             detected_variables=all_vars,
             missing_variables=missing,
+            spintax_variations=spintax_total,
             error=None,
         )
     except Exception as e:
@@ -141,6 +167,7 @@ def preview_mail_merge(payload: MailMergePreviewRequest):
             format=fmt,
             detected_variables=all_vars,
             missing_variables=missing,
+            spintax_variations=spintax_total,
             error=str(e),
         )
 
@@ -650,11 +677,18 @@ def send_test_email(
     fmt = (payload.format or "html").lower()
 
     try:
+        seed_base = str(payload.test_email or ctx.get("email") or "test")
         env_subject = _string_env(autoescape=False)
-        subject = env_subject.from_string(payload.subject_template).render(**ctx)
+        subject = resolve_spintax(
+            env_subject.from_string(payload.subject_template).render(**ctx),
+            seed_key=f"subj:{seed_base}",
+        )
 
         env_body = _string_env(autoescape=(fmt == "html"))
-        body = env_body.from_string(payload.body_template).render(**ctx)
+        body = resolve_spintax(
+            env_body.from_string(payload.body_template).render(**ctx),
+            seed_key=f"body:{seed_base}",
+        )
     except Exception as e:
         raise HTTPException(400, f"Template render error: {e}")
 

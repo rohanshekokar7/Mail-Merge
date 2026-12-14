@@ -9,18 +9,39 @@ export interface GmailComposerProps {
   insertRef?: React.MutableRefObject<((tag: string) => void) | null>;
 }
 
+function escapeHtmlText(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&');
+}
+
 function toEditorHtml(rawHtml: string): string {
   if (!rawHtml) return '';
-  return rawHtml.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, token) => {
-    return `<span class="streak-token" data-token="true" contenteditable="false">{{ ${token} }}</span>`;
+  // Match HTML tags first so {{ variables }} inside attributes (e.g. href="{{ unsubscribe_url }}")
+  // remain untouched, while text-node Jinja2 expressions ({{ poc | default("Team") }}) render as tokens.
+  return rawHtml.replace(/(<[^>]+>)|(\{\{[^{}<>]+\}\})/g, (full, htmlTag, jinjaExpr) => {
+    if (htmlTag) return htmlTag;
+    const normalized = String(jinjaExpr).trim();
+    return `<span class="streak-token" data-token="true" contenteditable="false">${escapeHtmlText(normalized)}</span>`;
   });
 }
 
 function toCleanHtml(editorHtml: string): string {
   if (!editorHtml) return '';
   return editorHtml.replace(
-    /<span[^>]*data-token=["']true["'][^>]*>\s*(\{\{\s*[a-zA-Z0-9_]+\s*\}\})\s*<\/span>/gi,
-    '$1',
+    /<span[^>]*data-token=["']true["'][^>]*>([\s\S]*?)<\/span>/gi,
+    (_match, inner) => decodeHtmlEntities(String(inner)).trim(),
   );
 }
 
@@ -72,8 +93,11 @@ export default function GmailComposer({
   };
 
   const insertToken = useCallback(
-    (tag: string) => {
-      const placeholderText = `{{ ${tag} }}`;
+    (tagOrExpr: string) => {
+      const trimmed = tagOrExpr.trim();
+      const isRawExpr = trimmed.startsWith('{{') || trimmed.startsWith('{');
+      const placeholderText = isRawExpr ? trimmed : `{{ ${trimmed} }}`;
+      const isJinjaChip = placeholderText.startsWith('{{') && placeholderText.endsWith('}}');
       if (isCodeView || format === 'plaintext') {
         onChange(value + ` ${placeholderText} `);
         return;
@@ -93,25 +117,30 @@ export default function GmailComposer({
         range = sel.getRangeAt(0);
       }
 
-      const tokenSpan = document.createElement('span');
-      tokenSpan.className = 'streak-token';
-      tokenSpan.setAttribute('data-token', 'true');
-      tokenSpan.contentEditable = 'false';
-      tokenSpan.textContent = placeholderText;
+      const nodeToInsert: Node = isJinjaChip
+        ? (() => {
+            const tokenSpan = document.createElement('span');
+            tokenSpan.className = 'streak-token';
+            tokenSpan.setAttribute('data-token', 'true');
+            tokenSpan.contentEditable = 'false';
+            tokenSpan.textContent = placeholderText;
+            return tokenSpan;
+          })()
+        : document.createTextNode(placeholderText);
 
       const spaceNode = document.createTextNode('\u00A0');
 
       if (range) {
         range.deleteContents();
-        range.insertNode(tokenSpan);
-        range.setStartAfter(tokenSpan);
+        range.insertNode(nodeToInsert);
+        range.setStartAfter(nodeToInsert);
         range.insertNode(spaceNode);
         range.setStartAfter(spaceNode);
         range.collapse(true);
         sel?.removeAllRanges();
         sel?.addRange(range);
       } else {
-        editorRef.current.appendChild(tokenSpan);
+        editorRef.current.appendChild(nodeToInsert);
         editorRef.current.appendChild(spaceNode);
       }
 

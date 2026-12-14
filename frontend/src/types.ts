@@ -381,6 +381,7 @@ export interface MailMergePreviewResponse {
   format: 'html' | 'plaintext';
   detected_variables: string[];
   missing_variables: string[];
+  spintax_variations?: number;
   error?: string | null;
 }
 
@@ -618,6 +619,7 @@ export interface SpamAnalysisResponse {
   risk_level: 'low' | 'medium' | 'high';
   warnings: string[];
   has_unsubscribe: boolean;
+  spintax_variations?: number;
 }
 
 export interface MailMergeStatusItem {

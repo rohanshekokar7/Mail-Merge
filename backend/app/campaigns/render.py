@@ -6,13 +6,14 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from bs4 import BeautifulSoup
-from jinja2 import Environment, FileSystemLoader, BaseLoader, select_autoescape
+from jinja2 import Environment
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import Template, Contact, ScheduledSend, TrackingToken, TokenKind
 from ..settings_store import resolve_base_url
 from ..tracking.unsubscribe import build_unsubscribe_url
+from .spintax import build_file_jinja_env, build_string_jinja_env, resolve_spintax
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent.parent / "templates"
@@ -21,17 +22,11 @@ _URL_RE = re.compile(r"https?://[^\s<>\"')]+")
 
 
 def _file_env() -> Environment:
-    return Environment(
-        loader=FileSystemLoader(str(TEMPLATES_DIR)),
-        autoescape=select_autoescape(["html", "xml"]),
-    )
+    return build_file_jinja_env(str(TEMPLATES_DIR))
 
 
 def _string_env(autoescape: bool) -> Environment:
-    return Environment(
-        loader=BaseLoader(),
-        autoescape=select_autoescape(["html", "xml"]) if autoescape else False,
-    )
+    return build_string_jinja_env(autoescape=autoescape)
 
 
 def _context(
@@ -51,7 +46,8 @@ def _context(
             email=contact.email,
         ),
     }
-    ctx.update(contact.custom_fields or {})
+    for k, v in (contact.custom_fields or {}).items():
+        ctx[k] = v.strip() if isinstance(v, str) else v
     return ctx
 
 
@@ -61,19 +57,24 @@ def _template_format(template: Template) -> str:
 
 def _render_subject(template: Template, ctx: dict) -> str:
     env = _string_env(autoescape=False)
-    return env.from_string(template.subject_template).render(**ctx)
+    rendered = env.from_string(template.subject_template).render(**ctx)
+    seed = f"subj:{ctx.get('email', '')}:{template.id or template.name}"
+    return resolve_spintax(rendered, seed_key=seed)
 
 
 def _render_body(template: Template, ctx: dict) -> str:
     fmt = _template_format(template)
+    seed = f"body:{ctx.get('email', '')}:{template.id or template.name}"
     if template.body:
         env = _string_env(autoescape=(fmt == "html"))
-        return env.from_string(template.body).render(**ctx)
+        rendered = env.from_string(template.body).render(**ctx)
+        return resolve_spintax(rendered, seed_key=seed)
     # Fall back to on-disk file (seeded HTML templates).
     if not template.file_path:
         raise ValueError("template has no body and no file_path")
     env = _file_env()
-    return env.get_template(template.file_path).render(**ctx)
+    rendered = env.get_template(template.file_path).render(**ctx)
+    return resolve_spintax(rendered, seed_key=seed)
 
 
 def render_preview(template: Template, contact: Contact) -> Tuple[str, str]:

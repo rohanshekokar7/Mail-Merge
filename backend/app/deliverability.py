@@ -13,6 +13,7 @@ import dns.resolver
 from email_validator import validate_email, EmailNotValidError
 
 from .cache import cache_get_json, cache_set_json, make_cache_key
+from .campaigns.spintax import count_spintax_combinations
 
 logger = logging.getLogger("app")
 
@@ -315,11 +316,17 @@ def analyze_spam_risk(
     else:
         risk_level = "high"
 
+    spintax_variations = min(
+        100_000,
+        count_spintax_combinations(subject) * count_spintax_combinations(body),
+    )
+
     return {
         "spam_score": score,
         "risk_level": risk_level,
         "warnings": warnings,
         "has_unsubscribe": "unsubscribe" in body_lower or "opt out" in body_lower,
+        "spintax_variations": spintax_variations,
     }
 
 

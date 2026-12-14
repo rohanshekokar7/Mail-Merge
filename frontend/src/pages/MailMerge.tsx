@@ -66,6 +66,19 @@ const DEFAULT_SIGNATURES: EmailSignature[] = [
 
 const DEFAULT_BODY_HTML = '<p>Hello,</p><p><br/></p>';
 
+const SPINTAX_PRESETS: Array<{ label: string; expr: string }> = [
+  { label: 'Greeting', expr: '{Hi|Hello|Greetings}' },
+  {
+    label: 'E-Cell Intro',
+    expr: '{Quick question|Connecting from E-Cell IIT Kharagpur|Reaching out from IIT Kharagpur}',
+  },
+  {
+    label: 'Call CTA',
+    expr: '{Would you be open to a quick 10-minute chat this week?|Happy to share a concise 2-page brief if helpful.}',
+  },
+  { label: 'Sign-off', expr: '{Warm regards|Best regards|Thanks}' },
+];
+
 const FOLLOW_UP_PRESETS: Array<{ label: string; delay: number; body: string }> = [
   {
     label: 'Gentle 3-Day Bump',
@@ -316,6 +329,12 @@ export default function MailMerge() {
   const [activeStepTab, setActiveStepTab] = useState<number>(0);
 
   const [activeField, setActiveField] = useState<'subject' | 'body'>('body');
+  const [helperDrawer, setHelperDrawer] = useState<'none' | 'fallback' | 'spintax'>('none');
+  const [fallbackTagKey, setFallbackTagKey] = useState<string>('name');
+  const [fallbackDefaultVal, setFallbackDefaultVal] = useState<string>('there');
+  const [customSpintaxInput, setCustomSpintaxInput] = useState<string>(
+    'Quick question | Connecting from E-Cell IIT Kharagpur',
+  );
   const subjectInputRef = useRef<HTMLInputElement>(null);
   const insertTokenRef = useRef<((tag: string) => void) | null>(null);
 
@@ -1260,9 +1279,11 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     );
   };
 
-  const insertToken = (tag: string) => {
-    const placeholder = `{{ ${tag} }}`;
-    if (activeField === 'subject' && subjectInputRef.current) {
+  const insertToken = (tagOrExpr: string) => {
+    const trimmed = tagOrExpr.trim();
+    const isRaw = trimmed.startsWith('{{') || trimmed.startsWith('{');
+    const placeholder = isRaw ? trimmed : `{{ ${trimmed} }}`;
+    if (activeField === 'subject' && subjectInputRef.current && activeStepTab === 0) {
       const input = subjectInputRef.current;
       const start = input.selectionStart || 0;
       const end = input.selectionEnd || 0;
@@ -1274,7 +1295,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         input.setSelectionRange(start + placeholder.length, start + placeholder.length);
       }, 0);
     } else if (insertTokenRef.current) {
-      insertTokenRef.current(tag);
+      insertTokenRef.current(placeholder);
     } else {
       handleActiveBodyChange(activeEditorBody + ` ${placeholder} `);
     }
@@ -3157,24 +3178,158 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       </div>
                     )}
 
-                    {/* Merge Fields Strip */}
-                    {recipients.length > 0 && (
-                      <div className="px-3.5 sm:px-4 py-1.5 bg-slate-50/80 border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto shrink-0">
-                        <span className="text-[11px] font-semibold text-slate-500 mr-1 shrink-0">
-                          Merge Tags
-                        </span>
-                        {availableTags.map((tag) => (
+                    {/* Merge Fields, Blank-Cell Fallbacks & Spintax Strip */}
+                    <div className="px-3.5 sm:px-4 py-1.5 bg-slate-50/80 border-b border-slate-200 space-y-1.5 shrink-0">
+                      <div className="flex items-center justify-between gap-2 overflow-x-auto">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] font-semibold text-slate-500 mr-0.5 shrink-0">
+                            Merge Tags
+                          </span>
+                          {availableTags.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => insertToken(tag)}
+                              className="px-2.5 py-0.5 text-[11px] font-mono font-medium rounded-md bg-white text-[#0b57d0] border border-blue-200/90 hover:bg-blue-50 hover:border-blue-300 transition-all active:scale-95 cursor-pointer shrink-0"
+                            >
+                              {`{{ ${tag} }}`}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
-                            key={tag}
                             type="button"
-                            onClick={() => insertToken(tag)}
-                            className="px-2.5 py-0.5 text-[11px] font-mono font-medium rounded-md bg-white text-[#0b57d0] border border-blue-200/90 hover:bg-blue-50 hover:border-blue-300 transition-all active:scale-95 cursor-pointer shrink-0"
+                            onClick={() => {
+                              if (!availableTags.includes(fallbackTagKey)) {
+                                setFallbackTagKey(availableTags[0] || 'name');
+                              }
+                              setHelperDrawer((cur) => (cur === 'fallback' ? 'none' : 'fallback'));
+                            }}
+                            className={`px-2.5 py-0.5 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                              helperDrawer === 'fallback'
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                            title='Insert fallback filter when cell is blank, e.g. {{ poc | default("Team") }}'
                           >
-                            {`{{ ${tag} }}`}
+                            + Fallback Filter
                           </button>
-                        ))}
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHelperDrawer((cur) => (cur === 'spintax' ? 'none' : 'spintax'))
+                            }
+                            className={`px-2.5 py-0.5 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                              helperDrawer === 'spintax'
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                            title="Insert Spintax phrase variations so bulk emails have distinct content hashes"
+                          >
+                            + Spintax Variation
+                          </button>
+                        </div>
                       </div>
-                    )}
+
+                      {helperDrawer === 'fallback' && (
+                        <div className="pt-1 border-t border-slate-200/70 flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-[11px] text-slate-600 font-medium">
+                            If column
+                          </span>
+                          <select
+                            value={fallbackTagKey}
+                            onChange={(e) => setFallbackTagKey(e.target.value)}
+                            className="px-2 py-0.5 bg-white border border-slate-300 rounded text-xs font-mono text-slate-800"
+                          >
+                            {availableTags.map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                          <span className="text-[11px] text-slate-600 font-medium">
+                            is blank, use
+                          </span>
+                          <input
+                            type="text"
+                            value={fallbackDefaultVal}
+                            onChange={(e) => setFallbackDefaultVal(e.target.value)}
+                            placeholder="there / Team"
+                            className="w-28 px-2 py-0.5 bg-white border border-slate-300 rounded text-xs text-slate-800"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const safeFallback = (fallbackDefaultVal || 'there').replace(
+                                /"/g,
+                                "'",
+                              );
+                              insertToken(`{{ ${fallbackTagKey} | default("${safeFallback}") }}`);
+                              setHelperDrawer('none');
+                            }}
+                            className="px-2.5 py-0.5 rounded bg-[#0b57d0] hover:bg-[#0842a0] text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            Insert {`{{ ${fallbackTagKey} | default("${fallbackDefaultVal || 'there'}") }}`}
+                          </button>
+                        </div>
+                      )}
+
+                      {helperDrawer === 'spintax' && (
+                        <div className="pt-1 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[11px] text-slate-500 font-medium">
+                              1-Click Presets:
+                            </span>
+                            {SPINTAX_PRESETS.map((sp) => (
+                              <button
+                                key={sp.label}
+                                type="button"
+                                onClick={() => {
+                                  insertToken(sp.expr);
+                                  setHelperDrawer('none');
+                                }}
+                                className="px-2 py-0.5 rounded bg-white hover:bg-blue-50 text-[#0b57d0] border border-blue-200 text-[11px] font-medium cursor-pointer"
+                              >
+                                {sp.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 flex-1 min-w-[240px]">
+                            <input
+                              type="text"
+                              value={customSpintaxInput}
+                              onChange={(e) => setCustomSpintaxInput(e.target.value)}
+                              placeholder="Option 1 | Option 2 | Option 3"
+                              className="flex-1 px-2 py-0.5 bg-white border border-slate-300 rounded text-xs text-slate-800"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const parts = customSpintaxInput
+                                  .split('|')
+                                  .map((p) => p.trim())
+                                  .filter(Boolean);
+                                if (parts.length < 2) {
+                                  showToastMessage(
+                                    'Separate at least 2 variations with | (pipe).',
+                                    'error',
+                                  );
+                                  return;
+                                }
+                                insertToken(`{${parts.join('|')}}`);
+                                setHelperDrawer('none');
+                              }}
+                              className="px-2.5 py-0.5 rounded bg-[#0b57d0] hover:bg-[#0842a0] text-white text-[11px] font-semibold cursor-pointer shrink-0"
+                            >
+                              Insert Spintax
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
 
                      {/* Subject Line & Automated Follow-Up Sequence Bar */}
                     <div className="px-3.5 sm:px-4 py-1.5 bg-slate-50/90 border-b border-slate-200 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
@@ -3468,13 +3623,30 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             </span>
                           </div>
 
+                          {livePreview?.spintax_variations &&
+                            livePreview.spintax_variations > 1 && (
+                              <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex items-center justify-between">
+                                <span>
+                                  <strong>{livePreview.spintax_variations}</strong> unique Spintax phrase variations active
+                                </span>
+                                <span className="text-[10px] font-semibold uppercase text-emerald-700">
+                                  Anti-Bulk Hash
+                                </span>
+                              </div>
+                            )}
+
                           {livePreview?.missing_variables &&
                             livePreview.missing_variables.length > 0 && (
-                              <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
-                                Empty variable(s) for this row:{' '}
-                                <span className="font-mono font-semibold">
-                                  {livePreview.missing_variables.join(', ')}
-                                </span>
+                              <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800 space-y-1">
+                                <div>
+                                  Empty variable(s) for this row:{' '}
+                                  <span className="font-mono font-semibold">
+                                    {livePreview.missing_variables.join(', ')}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-amber-700">
+                                  Tip: Use <code className="bg-white px-1 rounded">{`{{ ${livePreview.missing_variables[0]} | default("Team") }}`}</code> via <strong>+ Fallback Filter</strong> so blank cells render naturally.
+                                </div>
                               </div>
                             )}
 
