@@ -13,13 +13,8 @@ from email.utils import formataddr, make_msgid
 from ..db import SessionLocal
 from ..settings_store import resolve_base_url, resolve_email_creds
 from ..tracking.unsubscribe import build_unsubscribe_url
+from .auth import format_mail_auth_error, open_authenticated_smtp
 from .oauth import send_via_gmail_api
-
-
-class _IPv4SMTP(smtplib.SMTP):
-    def _get_socket(self, host, port, timeout):
-        addr = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
-        return socket.create_connection((addr, port), timeout, self.source_address)
 
 
 def _html_to_text(html: str) -> str:
@@ -138,20 +133,20 @@ def send_email(
             msg.as_bytes(),
             thread_id=gmail_thread_id,
         )
-        return gmail_id or msg_id, thread_id or gmail_thread_id or msg_id
+        # Preserve RFC 2822 Message-ID (`msg_id`) for universal In-Reply-To/References threading
+        # across Gmail, Outlook, and corporate mail servers, alongside Gmail's native threadId.
+        return msg_id, thread_id or gmail_thread_id or gmail_id or msg_id
 
     all_recipients = [to_email] + cc_list + bcc_list
 
-    smtp = _IPv4SMTP(creds["smtp_host"], creds["smtp_port"], timeout=30)
     try:
-        smtp.ehlo()
-        if creds["smtp_use_tls"]:
-            smtp.starttls()
-            smtp.ehlo()
-        smtp.login(creds["smtp_username"], creds["smtp_password"])
+        smtp = open_authenticated_smtp(creds, timeout=25)
+    except Exception as e:
+        raise RuntimeError(format_mail_auth_error("SMTP", e, str(creds.get("smtp_host") or ""))) from e
+
+    try:
         smtp.sendmail(sender_email, all_recipients, msg.as_string())
     except smtplib.SMTPRecipientsRefused as e:
-        # Recipient address rejected (e.g. 550 User unknown, mailbox not found)
         raise RuntimeError(f"Address not found / rejected by recipient mail server: {e}")
     except smtplib.SMTPSenderRefused as e:
         raise RuntimeError(f"Sender address rejected by mail server: {e}")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import secrets
 from datetime import datetime
 from typing import Optional
@@ -125,40 +126,82 @@ def get_current_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
+def normalize_mail_password(raw_password: Optional[str], host: Optional[str] = None) -> str:
+    """Normalize an SMTP/IMAP password.
+
+    Google displays 16-character App Passwords in four space-separated groups
+    (`abcd efgh ijkl mnop`). Stripping internal whitespace for Gmail hosts prevents
+    copy-paste authentication failures.
+    """
+    if not raw_password:
+        return ""
+    cleaned = str(raw_password).strip()
+    if cleaned == "********":
+        return ""
+    host_low = (host or "smtp.gmail.com").lower()
+    if "gmail.com" in host_low or "googlemail.com" in host_low:
+        return re.sub(r"\s+", "", cleaned)
+    return cleaned
+
+
 def resolve_user_sending_creds(db: Session, user: Optional[User]) -> dict:
     """Resolve sending credentials.
 
     CRITICAL RULE:
     When user is authenticated, emails MUST send by that registered mail only!
-    The sender_email is strictly locked to user.email.
+    The sender_email is strictly locked to user.email, and we never mix another
+    account's global SMTP password with this user's email address.
     """
     sys_creds = resolve_email_creds(db)
     if not user:
-        return sys_creds
+        norm_sys_pw = normalize_mail_password(
+            sys_creds.get("smtp_password"), sys_creds.get("smtp_host")
+        )
+        out = dict(sys_creds)
+        out["smtp_password"] = norm_sys_pw
+        out["imap_password"] = normalize_mail_password(
+            sys_creds.get("imap_password") or norm_sys_pw, sys_creds.get("imap_host")
+        )
+        return out
 
     # Lock sender & receiver (SMTP/IMAP) emails to the logged-in user's registered email
     sender_email = user.email.strip().lower()
     sender_name = user.sender_name.strip() if user.sender_name else user.name
 
-    # SMTP connection credentials (per-user override, or fallback to system configuration)
     smtp_host = user.smtp_host or sys_creds.get("smtp_host") or settings.SMTP_HOST
     smtp_port = user.smtp_port or sys_creds.get("smtp_port") or settings.SMTP_PORT
     smtp_username = sender_email
-    smtp_password = user.smtp_password or sys_creds.get("smtp_password") or settings.SMTP_PASSWORD
-    smtp_use_tls = user.smtp_use_tls if user.smtp_use_tls is not None else sys_creds.get("smtp_use_tls", True)
+
+    # Only inherit global/system SMTP password if the global SMTP username matches this user
+    sys_user_email = (sys_creds.get("smtp_username") or sys_creds.get("sender_email") or "").strip().lower()
+    fallback_sys_pw = (
+        (sys_creds.get("smtp_password") or settings.SMTP_PASSWORD)
+        if sys_user_email and sys_user_email == sender_email
+        else ""
+    )
+    raw_pw = user.smtp_password or fallback_sys_pw
+    smtp_password = normalize_mail_password(raw_pw, smtp_host)
+    smtp_use_tls = (
+        user.smtp_use_tls
+        if user.smtp_use_tls is not None
+        else sys_creds.get("smtp_use_tls", True)
+    )
+
+    imap_host = sys_creds.get("imap_host") or "imap.gmail.com"
+    imap_port = int(sys_creds.get("imap_port") or 993)
 
     return {
         "smtp_host": smtp_host,
-        "smtp_port": smtp_port,
+        "smtp_port": int(smtp_port or 587),
         "smtp_username": smtp_username,
         "smtp_password": smtp_password,
         "smtp_use_tls": smtp_use_tls,
         "sender_email": sender_email,
         "sender_name": sender_name,
-        "imap_host": sys_creds.get("imap_host", "imap.gmail.com"),
-        "imap_port": sys_creds.get("imap_port", 993),
+        "imap_host": imap_host,
+        "imap_port": imap_port,
         "imap_username": smtp_username,
-        "imap_password": smtp_password,
+        "imap_password": normalize_mail_password(raw_pw, imap_host),
         "google_refresh_token": user.google_refresh_token,
     }
 

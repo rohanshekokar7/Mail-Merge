@@ -18,17 +18,21 @@ from ..config import settings
 from ..db import get_db
 from ..models import User, UserRole
 from ..auth_utils import (
+    decode_access_token,
     hash_password,
+    normalize_mail_password,
     verify_password,
     create_access_token,
     get_current_user,
     resolve_user_sending_creds,
+    _SERIALIZER,
 )
 from ..gmail.auth import connection_ok
 from ..gmail.oauth import (
     build_google_auth_url,
     check_gmail_api_ok,
     exchange_google_code,
+    is_google_oauth_configured,
 )
 from ..gmail.send import send_email
 from ..maturing import evaluate_user_maturity, get_user_maturity_status
@@ -133,7 +137,7 @@ def register_user(request: Request, payload: UserRegisterRequest, db: Session = 
         is_active=True,
         sender_name=payload.sender_name.strip() if payload.sender_name else payload.name.strip(),
         smtp_username=clean_email,
-        smtp_password=payload.smtp_password.strip() if payload.smtp_password else None,
+        smtp_password=normalize_mail_password(payload.smtp_password) or None,
         created_at=datetime.utcnow(),
     )
     db.add(user)
@@ -215,7 +219,12 @@ def update_my_profile(
     if payload.smtp_username is not None:
         current_user.smtp_username = payload.smtp_username.strip() or None
     if payload.smtp_password is not None and payload.smtp_password.strip() != "":
-        current_user.smtp_password = payload.smtp_password.strip()
+        norm_pw = normalize_mail_password(
+            payload.smtp_password,
+            payload.smtp_host or current_user.smtp_host or "smtp.gmail.com",
+        )
+        if norm_pw:
+            current_user.smtp_password = norm_pw
     if payload.smtp_use_tls is not None:
         current_user.smtp_use_tls = payload.smtp_use_tls
 
@@ -249,6 +258,7 @@ def email_status(
         "smtp_port": creds["smtp_port"],
         "smtp_password_set": bool(creds.get("smtp_password")),
         "google_connected": bool(current_user.google_refresh_token),
+        "google_oauth_configured": is_google_oauth_configured(),
     }
 
 
@@ -269,6 +279,7 @@ def email_test(
         "sender_email": creds["sender_email"],
         "sender_name": creds["sender_name"],
         "google_connected": bool(current_user.google_refresh_token),
+        "google_oauth_configured": is_google_oauth_configured(),
     }
 
 
@@ -294,17 +305,80 @@ def _google_redirect_uri(request: Request, frontend_origin: Optional[str] = None
     return f"{base}/api/auth/google/callback"
 
 
+def _pack_oauth_state(
+    frontend_origin: str,
+    return_path: str = "/login",
+    link_user_id: Optional[int] = None,
+) -> str:
+    return _SERIALIZER.dumps({
+        "o": frontend_origin,
+        "p": return_path if return_path.startswith("/") else "/login",
+        "u": link_user_id,
+    })
+
+
+def _unpack_oauth_state(raw_state: Optional[str]) -> tuple[str, str, Optional[int]]:
+    default_origin = _default_frontend_origin()
+    if not raw_state:
+        return default_origin, "/login", None
+    try:
+        data = _SERIALIZER.loads(raw_state, max_age=1800)
+        if isinstance(data, dict):
+            orig = str(data.get("o") or default_origin).rstrip("/")
+            if not orig.startswith("http"):
+                orig = default_origin
+            path = str(data.get("p") or "/login")
+            if not path.startswith("/"):
+                path = "/login"
+            uid = data.get("u")
+            return orig, path, int(uid) if uid is not None else None
+    except Exception:
+        pass
+    unquoted = urllib.parse.unquote(raw_state).rstrip("/")
+    if unquoted.startswith("http"):
+        return unquoted, "/login", None
+    return default_origin, "/login", None
+
+
 @router.get("/google/login")
 def google_login(
     request: Request,
     frontend_origin: Optional[str] = None,
+    return_path: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    db: Session = Depends(get_db),
 ):
     origin = (frontend_origin or _default_frontend_origin()).rstrip("/")
+    safe_return = return_path if (return_path and return_path.startswith("/")) else "/login"
+    link_user: Optional[User] = None
+    if auth_token:
+        try:
+            tok_data = decode_access_token(auth_token.strip())
+            uid = tok_data.get("sub")
+            if uid:
+                u_obj = db.get(User, int(uid))
+                if u_obj and u_obj.is_active:
+                    link_user = u_obj
+        except Exception:
+            link_user = None
+
     redirect_uri = _google_redirect_uri(request, origin)
+    packed_state = _pack_oauth_state(
+        origin,
+        return_path=safe_return,
+        link_user_id=link_user.id if link_user else None,
+    )
     try:
-        auth_url = build_google_auth_url(redirect_uri=redirect_uri, state=origin)
+        auth_url = build_google_auth_url(
+            redirect_uri=redirect_uri,
+            state=packed_state,
+            login_hint=link_user.email if link_user else None,
+        )
     except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        err_msg = urllib.parse.quote(
+            f"{e} Ask your server administrator to set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in backend/.env."
+        )
+        return RedirectResponse(url=f"{origin}{safe_return}?google_error={err_msg}")
     return RedirectResponse(url=auth_url)
 
 
@@ -316,12 +390,13 @@ def google_callback(
     state: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    frontend_origin = (urllib.parse.unquote(state) if state else _default_frontend_origin()).rstrip("/")
-    if not frontend_origin.startswith("http"):
-        frontend_origin = _default_frontend_origin()
+    frontend_origin, return_path, link_user_id = _unpack_oauth_state(state)
+    target_base = f"{frontend_origin}{return_path}"
+    sep = "&" if "?" in target_base else "?"
+
     if error or not code:
         err_msg = urllib.parse.quote(error or "Google sign-in was cancelled.")
-        return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+        return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 
     redirect_uri = _google_redirect_uri(request, frontend_origin)
     try:
@@ -329,23 +404,57 @@ def google_callback(
     except Exception as e:
         logger.error("Google OAuth callback error: %s", e)
         err_msg = urllib.parse.quote(str(e))
-        return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+        return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 
     email = info["email"]
     if not email:
         err_msg = urllib.parse.quote("Google account did not return an email address.")
-        return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+        return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 
+    link_user = db.get(User, link_user_id) if link_user_id else None
     user = db.scalar(select(User).where(User.email == email))
+
+    # Case 1: Logged-in user clicked "Connect Google" from Settings
+    if link_user and link_user.is_active:
+        if link_user.email.strip().lower() == email:
+            user = link_user
+        elif link_user.role == UserRole.admin:
+            # Admin connecting a real Google account (e.g. from bootstrap admin@mailmerge.com)
+            if not user:
+                h, s = hash_password(secrets.token_urlsafe(24))
+                user = User(
+                    email=email,
+                    name=info.get("name") or link_user.name or email.split("@")[0],
+                    hashed_password=h,
+                    salt=s,
+                    role=UserRole.admin,
+                    is_active=True,
+                    sender_name=info.get("name") or link_user.sender_name or email.split("@")[0],
+                    smtp_username=email,
+                    created_at=datetime.utcnow(),
+                )
+                db.add(user)
+                db.flush()
+        else:
+            err_msg = urllib.parse.quote(
+                f"You are logged in as {link_user.email}, but selected {email} in Google. "
+                f"Please reconnect and select {link_user.email} so your sender identity matches."
+            )
+            return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
+
+    # Case 2: Standard Sign in with Google on /login
     if not user:
         allowed_raw = os.getenv("ALLOWED_GOOGLE_EMAILS", "")
         allowed_emails = {e.strip().lower() for e in allowed_raw.split(",") if e.strip()}
-        is_first_user = db.scalar(select(User.id).limit(1)) is None
-        if not is_first_user and email not in allowed_emails:
+        non_placeholder_count = db.scalar(
+            select(User.id).where(~User.email.in_(["admin@mailmerge.com", "admin@mailmerge.local"])).limit(1)
+        )
+        is_first_real_user = non_placeholder_count is None and not allowed_emails
+        if not is_first_real_user and email not in allowed_emails:
             err_msg = urllib.parse.quote(
-                f"Access denied: {email} is not authorized. Please ask an administrator to add your email."
+                f"Access denied: {email} is not provisioned yet. Ask an Admin to add {email} in Admin Portal -> Provision New User."
             )
-            return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+            return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 
         h, s = hash_password(secrets.token_urlsafe(24))
         user = User(
@@ -353,16 +462,18 @@ def google_callback(
             name=info.get("name") or email.split("@")[0],
             hashed_password=h,
             salt=s,
-            role=UserRole.admin if is_first_user else UserRole.user,
+            role=UserRole.admin if is_first_real_user else UserRole.user,
             is_active=True,
             sender_name=info.get("name") or email.split("@")[0],
+            smtp_username=email,
+            created_at=datetime.utcnow(),
         )
         db.add(user)
         db.flush()
 
     if not user.is_active:
         err_msg = urllib.parse.quote("This account has been deactivated by an administrator.")
-        return RedirectResponse(url=f"{frontend_origin}/login?google_error={err_msg}")
+        return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 
     if info.get("refresh_token"):
         user.google_refresh_token = info["refresh_token"]
@@ -373,6 +484,10 @@ def google_callback(
     db.refresh(user)
 
     token = create_access_token(user)
+    if return_path == "/settings":
+        return RedirectResponse(
+            url=f"{frontend_origin}/settings?google_connected=1&google_token={urllib.parse.quote(token)}"
+        )
     return RedirectResponse(url=f"{frontend_origin}/login?google_token={urllib.parse.quote(token)}")
 
 

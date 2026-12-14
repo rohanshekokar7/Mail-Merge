@@ -31,7 +31,16 @@ def get_google_client_creds() -> tuple[str, str]:
     return client_id, client_secret
 
 
-def build_google_auth_url(redirect_uri: str, state: str = "") -> str:
+def is_google_oauth_configured() -> bool:
+    client_id, client_secret = get_google_client_creds()
+    return bool(client_id and client_secret)
+
+
+def build_google_auth_url(
+    redirect_uri: str,
+    state: str = "",
+    login_hint: Optional[str] = None,
+) -> str:
     client_id, _ = get_google_client_creds()
     if not client_id:
         raise RuntimeError("GOOGLE_CLIENT_ID is not configured on the server.")
@@ -46,6 +55,10 @@ def build_google_auth_url(redirect_uri: str, state: str = "") -> str:
     }
     if state:
         params["state"] = state
+    if login_hint and "@" in login_hint:
+        dom = login_hint.split("@", 1)[1].strip().lower()
+        if dom not in {"mailmerge.com", "mailmerge.local", "localhost"}:
+            params["login_hint"] = login_hint.strip()
     return f"{GOOGLE_AUTH_URL}?{urllib.parse.urlencode(params)}"
 
 

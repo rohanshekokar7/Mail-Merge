@@ -28,7 +28,9 @@ from ..models import (
     ScheduledSend, Event, EventType, Contact, ContactStage,
     Enrollment, EnrollmentStatus, User,
 )
+from ..auth_utils import normalize_mail_password, resolve_user_sending_creds
 from ..crm.stages import auto_advance_on_event, _skip_pending_sends
+from .auth import _IPv4IMAP4_SSL
 from .oauth import refresh_access_token, list_gmail_messages, get_gmail_message
 from .sheets import enqueue_campaign_sheet_sync
 
@@ -371,6 +373,8 @@ def _poll_gmail_api_user(db: Session, user: User) -> int:
             continue
 
         rfc_msgid = headers_map.get("message-id", "").strip()
+        if rfc_msgid and rfc_msgid in known_sent_ids:
+            continue
         in_reply_to = headers_map.get("in-reply-to")
         subject = headers_map.get("subject", "").strip()
         body_text, has_dsn = _extract_gmail_body(payload)
@@ -394,15 +398,16 @@ def _poll_gmail_api_user(db: Session, user: User) -> int:
     return count
 
 
-def _poll_imap(db: Session) -> int:
-    creds = resolve_email_creds(db)
-    imap_username = creds["imap_username"]
-    imap_password = creds["imap_password"]
+def _poll_imap_for_creds(db: Session, creds: dict) -> int:
+    imap_host = (creds.get("imap_host") or "imap.gmail.com").strip()
+    imap_port = int(creds.get("imap_port") or 993)
+    imap_username = (creds.get("imap_username") or "").strip()
+    imap_password = normalize_mail_password(creds.get("imap_password"), imap_host)
     if not imap_username or not imap_password:
         return 0
 
     try:
-        imap = imaplib.IMAP4_SSL(creds["imap_host"], creds["imap_port"])
+        imap = _IPv4IMAP4_SSL(imap_host, imap_port, timeout=15)
     except Exception:
         return 0
 
@@ -506,10 +511,14 @@ def _poll_imap(db: Session) -> int:
 
 def poll_replies(db: Session) -> int:
     total = 0
+    polled_accounts: set[str] = set()
+
     oauth_users = db.scalars(
-        select(User).where(User.google_refresh_token.isnot(None), User.is_active == True)
+        select(User).where(User.google_refresh_token.isnot(None), User.is_active == True)  # noqa: E712
     ).all()
     for user in oauth_users:
+        if user.email:
+            polled_accounts.add(user.email.strip().lower())
         try:
             n = _poll_gmail_api_user(db, user)
             if n:
@@ -519,7 +528,30 @@ def poll_replies(db: Session) -> int:
             db.rollback()
             logger.warning("Gmail API reply poll failed for user %s: %s", user.email, e)
 
-    total += _poll_imap(db)
+    app_pw_users = db.scalars(
+        select(User).where(
+            User.google_refresh_token.is_(None),
+            User.smtp_password.isnot(None),
+            User.is_active == True,  # noqa: E712
+        )
+    ).all()
+    for user in app_pw_users:
+        acct_key = (user.email or "").strip().lower()
+        if not acct_key or acct_key in polled_accounts:
+            continue
+        polled_accounts.add(acct_key)
+        try:
+            u_creds = resolve_user_sending_creds(db, user)
+            total += _poll_imap_for_creds(db, u_creds)
+        except Exception as e:
+            db.rollback()
+            logger.warning("IMAP reply poll failed for user %s: %s", user.email, e)
+
+    sys_creds = resolve_email_creds(db)
+    sys_acct = (sys_creds.get("imap_username") or "").strip().lower()
+    if sys_acct and sys_acct not in polled_accounts:
+        total += _poll_imap_for_creds(db, sys_creds)
+
     if total:
         invalidate_analytics_cache()
     return total
