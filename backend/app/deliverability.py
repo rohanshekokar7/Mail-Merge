@@ -415,7 +415,7 @@ def check_tracking_url_alignment(sender_email: str, base_url: str) -> dict[str, 
         "is_localhost": is_localhost,
         "domain_aligned": domain_aligned,
         "recommended_base_url": (
-            f"https://mail.{sender_domain}" if is_custom_domain else "https://mail.ecell-iitkgp.org"
+            f"https://mail.{sender_domain}" if is_custom_domain else "https://mail.ecell-iitkgp.co.in"
         ),
         "detail": detail,
     }
@@ -544,7 +544,7 @@ def verify_sender_domain_dns(
     domain = clean_input.split("@", 1)[1].strip() if "@" in clean_input else clean_input
     domain = domain.rstrip(".")
     if not domain or "." not in domain:
-        domain = "ecell-iitkgp.org"
+        domain = "ecell-iitkgp.co.in"
 
     auth_cache_key = make_cache_key(
         "dns_auth",

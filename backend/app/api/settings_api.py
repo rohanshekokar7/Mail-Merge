@@ -98,7 +98,7 @@ def check_domain_deliverability_health(
 ):
     """Audit SPF, 2048-bit DKIM, DMARC (p=quarantine/reject), and HTTPS BASE_URL domain alignment."""
     creds = resolve_user_sending_creds(db, current_user)
-    target_sender = (domain or "").strip() or creds.get("sender_email") or "outreach@ecell-iitkgp.org"
+    target_sender = (domain or "").strip() or creds.get("sender_email") or "outreach@ecell-iitkgp.co.in"
     effective_base = (base_url or "").strip().rstrip("/") or resolve_base_url(db)
     effective_selector = (dkim_selector or "").strip() or resolve_dkim_selector(db)
     return verify_sender_domain_dns(
