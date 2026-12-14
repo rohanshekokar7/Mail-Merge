@@ -114,9 +114,9 @@ export default function Admin() {
   });
 
   return (
-    <div className="w-full space-y-4 pb-12 animate-enter">
+    <div className="w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
       {/* Page Header */}
-      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 shrink-0">
         <div>
           <div className="flex items-center gap-2">
             <span className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider rounded bg-slate-900 text-white">
@@ -147,12 +147,12 @@ export default function Admin() {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Registered Accounts
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">
+          <div className="text-2xl font-bold text-slate-900 mt-1.5">
             {statsLoading ? '...' : stats?.users.total ?? 0}
           </div>
           <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
@@ -161,11 +161,11 @@ export default function Admin() {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Complete Outreach
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">
+          <div className="text-2xl font-bold text-slate-900 mt-1.5">
             {statsLoading ? '...' : stats?.merges.total_campaigns ?? 0}
           </div>
           <div className="text-xs text-slate-500 mt-1">
@@ -173,11 +173,11 @@ export default function Admin() {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Complete Mails Sent
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">
+          <div className="text-2xl font-bold text-slate-900 mt-1.5">
             {statsLoading ? '...' : stats?.deliveries.sent ?? 0}
           </div>
           <div className="text-xs text-slate-500 mt-1">
@@ -185,11 +185,11 @@ export default function Admin() {
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Delivery Success Rate
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">
+          <div className="text-2xl font-bold text-slate-900 mt-1.5">
             {statsLoading ? '...' : `${(stats?.deliveries.delivery_rate ?? 100).toFixed(1)}%`}
           </div>
           <div className="text-xs text-slate-500 mt-1">
@@ -199,8 +199,8 @@ export default function Admin() {
       </div>
 
       {/* Tabs */}
-      <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden">
-        <div className="flex border-b border-slate-200 px-6 pt-4 gap-6">
+      <div className="surface-card bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden flex-1 min-h-[360px] flex flex-col">
+        <div className="flex border-b border-slate-200 px-4 sm:px-5 pt-3 gap-6 shrink-0">
           <button
             onClick={() => setActiveTab('users')}
             className={`pb-3 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
@@ -232,8 +232,8 @@ export default function Admin() {
 
         {/* Tab 1: Users */}
         {activeTab === 'users' && (
-          <div className="p-6">
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-4">
+          <div className="p-4 sm:p-5 flex-1 min-h-0 flex flex-col">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mb-3 shrink-0">
               <div className="w-full sm:w-72">
                 <input
                   type="text"
@@ -248,9 +248,9 @@ export default function Admin() {
               </div>
             </div>
 
-            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <div className="flex-1 min-h-0 overflow-auto border border-slate-200 rounded-lg">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider font-semibold">
+                <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider font-semibold">
                   <tr>
                     <th className="py-3 px-4">User Details</th>
                     <th className="py-3 px-4">Registered Sender Email</th>
@@ -396,10 +396,10 @@ export default function Admin() {
 
         {/* Tab 2: Mail Merge Audit */}
         {activeTab === 'merges' && (
-          <div className="p-6">
-            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+          <div className="p-4 sm:p-5 flex-1 min-h-0 flex flex-col">
+            <div className="flex-1 min-h-0 overflow-auto border border-slate-200 rounded-lg">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider font-semibold">
+                <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider font-semibold">
                   <tr>
                     <th className="py-3 px-4">Mail Merge Title</th>
                     <th className="py-3 px-4">Registered Owner</th>
@@ -487,102 +487,117 @@ export default function Admin() {
 
       {/* Modal: Provision User */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="bg-white rounded-xl shadow-2xl max-w-md w-full p-6 border border-slate-200">
-            <h3 className="text-base font-bold text-slate-900">
-              Provision New User Account
-            </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Add a new registered user. Outgoing emails will be dispatched using their registered email identity.
-            </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-2 sm:p-3.5">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-md w-full max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200 animate-scale-in">
+            <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between shrink-0">
+              <h3 className="text-sm font-semibold">
+                Provision New User Account
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="text-slate-300 hover:text-white p-1 rounded-md hover:bg-white/10 cursor-pointer"
+                aria-label="Close"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
 
-            {modalError && (
-              <div className="mt-3 p-2.5 rounded bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                {modalError}
+            <form onSubmit={handleCreateUser} className="flex flex-col flex-1 min-h-0">
+              <div className="p-5 space-y-3.5 overflow-y-auto flex-1 min-h-0">
+                <p className="text-xs text-slate-500">
+                  Add a new registered user. Outgoing emails will be dispatched using their registered email identity.
+                </p>
+
+                {modalError && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                    {modalError}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="e.g. Eleanor Rigby"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                    Registered Email Address (Sender ID)
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="eleanor@company.com"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                    Sender Display Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newSenderName}
+                    onChange={(e) => setNewSenderName(e.target.value)}
+                    placeholder="e.g. Eleanor from Ops"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                    Temporary Password (Optional for Google Sign-In)
+                  </label>
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Leave blank if using Sign in with Google"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                    System Role
+                  </label>
+                  <select
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as 'user' | 'admin')}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  >
+                    <option value="user">Standard User (Mail Merge Access)</option>
+                    <option value="admin">Administrator (Full System Control)</option>
+                  </select>
+                </div>
               </div>
-            )}
 
-            <form onSubmit={handleCreateUser} className="space-y-3.5 mt-4">
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                  Full Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="e.g. Eleanor Rigby"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                  Registered Email Address (Sender ID)
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={newEmail}
-                  onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="eleanor@company.com"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                  Sender Display Name (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={newSenderName}
-                  onChange={(e) => setNewSenderName(e.target.value)}
-                  placeholder="e.g. Eleanor from Ops"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                  Temporary Password (Optional for Google Sign-In)
-                </label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Leave blank if using Sign in with Google"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                  System Role
-                </label>
-                <select
-                  value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as 'user' | 'admin')}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
-                >
-                  <option value="user">Standard User (Mail Merge Access)</option>
-                  <option value="admin">Administrator (Full System Control)</option>
-                </select>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="px-5 py-3 bg-slate-50/80 border-t border-slate-100 flex justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-md"
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-200/60 rounded-lg cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={createMutation.isPending}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md disabled:opacity-50"
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50 cursor-pointer"
                 >
                   {createMutation.isPending ? 'Provisioning...' : 'Provision User'}
                 </button>
@@ -594,42 +609,56 @@ export default function Admin() {
 
       {/* Modal: Reset Password */}
       {resetUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="bg-white rounded-xl shadow-2xl max-w-sm w-full p-6 border border-slate-200">
-            <h3 className="text-base font-bold text-slate-900">
-              Reset Password
-            </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Set a new password for <span className="font-semibold text-slate-800">{resetUser.email}</span>.
-            </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-2 sm:p-3.5">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-sm w-full max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200 animate-scale-in">
+            <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between shrink-0">
+              <h3 className="text-sm font-semibold">Reset Password</h3>
+              <button
+                type="button"
+                onClick={() => setResetUser(null)}
+                className="text-slate-300 hover:text-white p-1 rounded-md hover:bg-white/10 cursor-pointer"
+                aria-label="Close"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
 
-            <form onSubmit={handleResetPassword} className="space-y-4 mt-4">
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                  New Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={resetPasswordVal}
-                  onChange={(e) => setResetPasswordVal(e.target.value)}
-                  placeholder="Minimum 4 characters"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-slate-900"
-                />
+            <form onSubmit={handleResetPassword} className="flex flex-col flex-1 min-h-0">
+              <div className="p-5 space-y-3.5 overflow-y-auto flex-1 min-h-0">
+                <p className="text-xs text-slate-500">
+                  Set a new password for{' '}
+                  <span className="font-semibold text-slate-800">{resetUser.email}</span>.
+                </p>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
+                    New Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={resetPasswordVal}
+                    onChange={(e) => setResetPasswordVal(e.target.value)}
+                    placeholder="Minimum 4 characters"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="px-5 py-3 bg-slate-50/80 border-t border-slate-100 flex justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setResetUser(null)}
-                  className="px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-md"
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-200/60 rounded-lg cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={updateMutation.isPending}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md disabled:opacity-50"
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50 cursor-pointer"
                 >
                   {updateMutation.isPending ? 'Saving...' : 'Update Password'}
                 </button>

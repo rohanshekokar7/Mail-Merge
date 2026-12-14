@@ -281,9 +281,9 @@ export default function Dashboard() {
   }, [kpis]);
 
   return (
-    <div className="w-full space-y-4 pb-8 animate-enter">
+    <div className="w-full flex-1 min-h-full flex flex-col gap-3 pb-0 animate-enter">
       {/* Top Header & Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm shrink-0">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
@@ -347,7 +347,7 @@ export default function Dashboard() {
 
       {/* Advanced Multi-Dimensional Filter Control Panel */}
       <div
-        className={`bg-white border border-slate-200/90 rounded-xl p-4 shadow-sm space-y-3 transition-all ${
+        className={`bg-white border border-slate-200/90 rounded-xl p-3.5 shadow-sm space-y-3 transition-all shrink-0 ${
           showMobileFilters ? 'block' : 'hidden lg:block'
         }`}
       >
@@ -570,7 +570,7 @@ export default function Dashboard() {
       </div>
 
       {isLoading ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 flex items-center justify-center gap-2.5 text-sm text-slate-500">
+        <div className="bg-white border border-slate-200 rounded-xl p-10 flex-1 flex items-center justify-center gap-2.5 text-sm text-slate-500">
           <Spinner /> Loading analytics workspace...
         </div>
       ) : isError || !data || !kpis ? (
@@ -580,7 +580,7 @@ export default function Dashboard() {
       ) : (
         <>
           {/* 6 KPI Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 shrink-0">
             <StatCard
               label="Emails Delivered"
               value={kpis.sent_count.toLocaleString()}
@@ -656,7 +656,7 @@ export default function Dashboard() {
           </div>
 
           {/* Middle Grid: Daily Activity Chart + Conversion Funnel */}
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-3 shrink-0">
             {/* Daily Outreach Velocity & Engagement Chart */}
             <div className="xl:col-span-2 bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 shadow-sm flex flex-col justify-between">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -905,10 +905,10 @@ export default function Dashboard() {
           </div>
 
           {/* Bottom Grid: Campaign Performance Breakdown + Live Activity Feed */}
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-3 flex-1 min-h-[340px]">
             {/* Campaign Performance Table (2 cols on xl) */}
-            <div className="xl:col-span-2 bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-sm flex flex-col">
-              <div className="p-4 border-b border-slate-200/80 space-y-3">
+            <div className="xl:col-span-2 bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-sm flex flex-col min-h-[320px]">
+              <div className="p-3.5 border-b border-slate-200/80 space-y-2.5 shrink-0">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900">
@@ -973,15 +973,15 @@ export default function Dashboard() {
               </div>
 
               {refinedCampaigns.length === 0 ? (
-                <div className="p-10 text-center text-xs text-slate-500">
+                <div className="flex-1 flex items-center justify-center p-10 text-center text-xs text-slate-500">
                   No campaigns match the active filter combination.
                 </div>
               ) : (
                 <>
                   {/* Desktop / Tablet Responsive Table */}
-                  <div className="hidden md:block overflow-x-auto">
+                  <div className="hidden md:block flex-1 min-h-0 max-h-[480px] overflow-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50/90 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
+                      <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
                         <tr>
                           <th className="py-3 px-4">Campaign</th>
                           <th className="py-3 px-3">Status</th>
@@ -1053,7 +1053,7 @@ export default function Dashboard() {
                   </div>
 
                   {/* Mobile Stacked Cards */}
-                  <div className="md:hidden divide-y divide-slate-100">
+                  <div className="md:hidden flex-1 min-h-0 max-h-[480px] overflow-y-auto divide-y divide-slate-100">
                     {refinedCampaigns.map((c) => (
                       <div
                         key={c.id}
@@ -1090,8 +1090,8 @@ export default function Dashboard() {
             </div>
 
             {/* Live Engagement Stream */}
-            <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-sm flex flex-col">
-              <div className="p-4 border-b border-slate-200/80">
+            <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-sm flex flex-col min-h-[320px]">
+              <div className="p-3.5 border-b border-slate-200/80 shrink-0">
                 <h2 className="text-sm font-semibold text-slate-900">Recent Engagement Stream</h2>
                 <p className="text-xs text-slate-500">
                   Real-time opens, clicks, replies, and delivery events
@@ -1099,11 +1099,11 @@ export default function Dashboard() {
               </div>
 
               {data.recent_activity.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500">
+                <div className="flex-1 flex items-center justify-center p-8 text-center text-xs text-slate-500">
                   No recent events match your active filters.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-[460px] overflow-y-auto">
+                <div className="divide-y divide-slate-100 flex-1 min-h-0 max-h-[480px] overflow-y-auto">
                   {data.recent_activity.map((ev) => {
                     const badge = EVENT_BADGE[ev.type] || {
                       label: ev.type,

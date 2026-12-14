@@ -348,8 +348,8 @@ export default function Settings() {
   const credBusy = saveCreds.isPending || testConn.isPending || sendTest.isPending;
 
   return (
-    <div className="w-full space-y-4 pb-8 animate-enter">
-      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm">
+    <div className="w-full flex-1 min-h-full flex flex-col gap-3 pb-0 animate-enter">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm shrink-0">
         <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">Settings</h1>
         <p className="text-xs text-slate-500 mt-0.5">
           Manage your email signatures, sender display identity, account maturing warmup quota, and connected Gmail account
@@ -435,7 +435,7 @@ export default function Settings() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 items-stretch">
       {/* Gmail-Style Signature Settings */}
       <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between">
@@ -456,7 +456,7 @@ export default function Settings() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
           {/* Left: Signature List */}
-          <div className="border border-gray-200 rounded-md divide-y divide-gray-100 bg-gray-50/50 self-start">
+          <div className="border border-gray-200 rounded-md divide-y divide-gray-100 bg-gray-50/50 self-start max-h-60 overflow-y-auto">
             {signatures.length === 0 ? (
               <div className="p-4 text-xs text-gray-500 text-center">No signatures yet</div>
             ) : (
@@ -761,7 +761,7 @@ export default function Settings() {
       </div>
 
       {/* Operational DNS (SPF, 2048-bit DKIM, DMARC) & HTTPS Tracking BASE_URL Alignment */}
-      <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 space-y-4">
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 space-y-4 flex-1">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
