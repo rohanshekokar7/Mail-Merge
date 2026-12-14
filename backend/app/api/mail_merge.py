@@ -28,10 +28,16 @@ from ..models import (
 )
 from ..gmail.send import send_email
 from ..gmail.replies import poll_replies_if_stale
-from ..gmail.sheets import enqueue_campaign_sheet_sync, parse_google_sheet_id_and_gid
+from ..gmail.sheets import (
+    enqueue_campaign_sheet_sync,
+    enqueue_contact_sheets_sync,
+    parse_google_sheet_id_and_gid,
+)
 from ..campaigns.scheduler import blast_pending_sends, send_one_now, _sends_today
 from ..campaigns.enroll import _jittered_send_at
+from ..campaigns.render import render_preview
 from ..campaigns.window import compute_safe_schedule_plan
+from ..crm.stages import set_stage
 from ..settings_store import resolve_base_url, resolve_daily_send_cap
 from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
 from ..cache import invalidate_analytics_cache
@@ -1165,27 +1171,319 @@ def list_inbox_replies(
     items = []
     for ev, contact, send, enr, camp in rows:
         ev_data = ev.data if isinstance(ev.data, dict) else {}
-        base_subj = (send.sent_subject if send and send.sent_subject else None) or (
-            camp.name if camp else "Mail Merge"
-        )
-        reply_subj = (
-            base_subj
-            if base_subj.lstrip().lower().startswith("re:")
-            else f"Re: {base_subj}"
-        )
+        ev_subj = (ev_data.get("subject") or "").strip()
+        if ev_subj:
+            reply_subj = ev_subj
+        else:
+            base_subj = (send.sent_subject if send and send.sent_subject else None) or (
+                camp.name if camp else "Mail Merge"
+            )
+            reply_subj = (
+                base_subj
+                if base_subj.lstrip().lower().startswith("re:")
+                else f"Re: {base_subj}"
+            )
+        full_body = ev_data.get("body_text") or ev_data.get("snippet") or ""
         items.append({
             "event_id": ev.id,
             "contact_id": contact.id,
             "contact_email": ev_data.get("from") or contact.email,
             "contact_name": contact.name,
+            "contact_stage": contact.stage.value if hasattr(contact.stage, "value") else str(contact.stage),
             "campaign_id": camp.id if camp else None,
             "campaign_name": camp.name if camp else None,
             "enrollment_id": enr.id if enr else None,
+            "send_id": send.id if send else None,
             "subject": reply_subj,
-            "snippet": ev_data.get("snippet") or "",
+            "snippet": ev_data.get("snippet") or full_body[:200],
+            "body_text": full_body,
+            "full_text": ev_data.get("full_text") or full_body,
             "created_at": ev.created_at.isoformat() if ev.created_at else "",
         })
     return items
+
+
+@router.get("/inbox/{event_id}/thread")
+def get_inbox_reply_thread(
+    event_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Return full chronological conversation thread (outbound steps, recipient replies, and quick replies)."""
+    anchor_ev = db.get(Event, event_id)
+    if not anchor_ev:
+        raise HTTPException(404, "Reply event not found")
+    contact = db.get(Contact, anchor_ev.contact_id)
+    if not contact:
+        raise HTTPException(404, "Contact not found")
+
+    anchor_send = db.get(ScheduledSend, anchor_ev.send_id) if anchor_ev.send_id else None
+    enrollment = anchor_send.enrollment if anchor_send else None
+    campaign = enrollment.campaign if enrollment else None
+
+    messages: list[dict[str, Any]] = []
+    seen_quick_reply_ev_ids: set[int] = set()
+
+    # 1. Sent campaign steps for this enrollment (or all sent sends for this contact if no enrollment)
+    if enrollment is not None:
+        sends = db.scalars(
+            select(ScheduledSend)
+            .where(
+                ScheduledSend.enrollment_id == enrollment.id,
+                ScheduledSend.status == SendStatus.sent,
+            )
+            .order_by(ScheduledSend.sent_at.asc())
+        ).all()
+    else:
+        sends = db.scalars(
+            select(ScheduledSend)
+            .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .where(
+                Enrollment.contact_id == contact.id,
+                ScheduledSend.status == SendStatus.sent,
+            )
+            .order_by(ScheduledSend.sent_at.asc())
+        ).all()
+
+    send_id_set = {s.id for s in sends}
+    for s in sends:
+        rendered_subj = s.sent_subject or ""
+        rendered_body_html = ""
+        if s.step and s.step.template:
+            try:
+                p_subj, p_body = render_preview(s.step.template, contact)
+                if not rendered_subj:
+                    rendered_subj = p_subj
+                rendered_body_html = p_body
+            except Exception:
+                rendered_body_html = s.step.template.body or ""
+        plain_text = _plain_body_snippet(rendered_body_html, max_len=20000)
+        messages.append({
+            "id": f"send-{s.id}",
+            "direction": "outbound",
+            "kind": "campaign_step",
+            "step_order": s.step.order if s.step else 0,
+            "sender": (
+                campaign.user.email
+                if (campaign and campaign.user)
+                else (current_user.email if current_user else "You")
+            ),
+            "subject": rendered_subj,
+            "body_text": plain_text,
+            "body_html": rendered_body_html,
+            "timestamp": (s.sent_at or s.send_at).isoformat() if (s.sent_at or s.send_at) else "",
+        })
+
+    # 2. Inbound replies + outbound quick replies for this contact
+    ev_rows = db.scalars(
+        select(Event)
+        .where(
+            Event.contact_id == contact.id,
+            Event.type.in_([EventType.replied, EventType.sent]),
+        )
+        .order_by(Event.created_at.asc())
+    ).all()
+
+    for ev in ev_rows:
+        data = ev.data if isinstance(ev.data, dict) else {}
+        if ev.type == EventType.replied:
+            if enrollment is not None and ev.send_id is not None and send_id_set and ev.send_id not in send_id_set:
+                continue
+            full_txt = data.get("body_text") or data.get("snippet") or ""
+            messages.append({
+                "id": f"reply-{ev.id}",
+                "event_id": ev.id,
+                "direction": "inbound",
+                "kind": "recipient_reply",
+                "sender": data.get("from") or contact.email,
+                "subject": data.get("subject") or "",
+                "body_text": full_txt,
+                "full_raw_text": data.get("full_text") or full_txt,
+                "timestamp": ev.created_at.isoformat() if ev.created_at else "",
+            })
+        elif ev.type == EventType.sent and data.get("kind") == "quick_reply":
+            if enrollment is not None and ev.send_id is not None and send_id_set and ev.send_id not in send_id_set:
+                continue
+            seen_quick_reply_ev_ids.add(ev.id)
+            messages.append({
+                "id": f"quick-{ev.id}",
+                "event_id": ev.id,
+                "direction": "outbound",
+                "kind": "quick_reply",
+                "sender": data.get("sender_email") or (current_user.email if current_user else "You"),
+                "subject": data.get("subject") or "",
+                "body_text": data.get("body_text") or "",
+                "body_html": data.get("body_html") or "",
+                "timestamp": ev.created_at.isoformat() if ev.created_at else "",
+            })
+
+    messages.sort(key=lambda m: m.get("timestamp") or "")
+
+    base_subject = (
+        (anchor_ev.data or {}).get("subject")
+        or (anchor_send.sent_subject if anchor_send else "")
+        or (campaign.name if campaign else "Outreach")
+    )
+    if not base_subject.lstrip().lower().startswith("re:"):
+        base_subject = f"Re: {base_subject}"
+
+    return {
+        "event_id": anchor_ev.id,
+        "reply_subject": base_subject,
+        "contact": {
+            "id": contact.id,
+            "email": contact.email,
+            "name": contact.name,
+            "stage": contact.stage.value if hasattr(contact.stage, "value") else str(contact.stage),
+            "unsubscribed": contact.unsubscribed,
+            "custom_fields": contact.custom_fields or {},
+        },
+        "campaign": (
+            {
+                "id": campaign.id,
+                "name": campaign.name,
+            }
+            if campaign
+            else None
+        ),
+        "messages": messages,
+    }
+
+
+class QuickReplyRequest(BaseModel):
+    body: str = Field(min_length=1)
+    subject: Optional[str] = None
+    format: str = "html"
+    stage: Optional[ContactStage] = None
+
+
+def _plain_to_clean_html(text: str) -> str:
+    import html as html_mod
+
+    paragraphs = [p.strip() for p in re.split(r"\n{2,}", text.strip()) if p.strip()]
+    if not paragraphs:
+        return f"<p>{html_mod.escape(text)}</p>"
+    rendered = []
+    for p in paragraphs:
+        lines = "<br/>".join(html_mod.escape(ln) for ln in p.splitlines())
+        rendered.append(
+            f'<p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#1e293b;">{lines}</p>'
+        )
+    return "".join(rendered)
+
+
+@router.post("/inbox/{event_id}/reply")
+def send_inbox_quick_reply(
+    event_id: int,
+    payload: QuickReplyRequest,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Send a threaded Quick Reply directly from the Unified Reply Inbox and optionally tag CRM stage."""
+    anchor_ev = db.get(Event, event_id)
+    if not anchor_ev:
+        raise HTTPException(404, "Reply event not found")
+    contact = db.get(Contact, anchor_ev.contact_id)
+    if not contact:
+        raise HTTPException(404, "Contact not found")
+
+    anchor_send = db.get(ScheduledSend, anchor_ev.send_id) if anchor_ev.send_id else None
+    ev_data = anchor_ev.data if isinstance(anchor_ev.data, dict) else {}
+
+    to_addr = (ev_data.get("from") or contact.email or "").strip()
+    if not to_addr or "@" not in to_addr:
+        raise HTTPException(400, "Recipient email address is missing")
+
+    base_subj = (
+        (payload.subject or "").strip()
+        or (ev_data.get("subject") or "").strip()
+        or (anchor_send.sent_subject if anchor_send and anchor_send.sent_subject else "")
+        or "Outreach"
+    )
+    final_subj = base_subj if base_subj.lstrip().lower().startswith("re:") else f"Re: {base_subj}"
+
+    # Build threading headers (In-Reply-To & References + Gmail threadId)
+    ref_chain: list[str] = []
+    if anchor_send and anchor_send.gmail_message_id:
+        ref_chain.append(anchor_send.gmail_message_id)
+    inbound_rfc = ev_data.get("rfc_message_id") or ev_data.get("gmail_message_id")
+    if inbound_rfc and inbound_rfc not in ref_chain:
+        ref_chain.append(inbound_rfc)
+
+    in_reply_to = ref_chain[-1] if ref_chain else None
+    references = " ".join(ref_chain) if ref_chain else None
+    gmail_thread_id = ev_data.get("gmail_thread_id") or (
+        anchor_send.gmail_thread_id if anchor_send else None
+    )
+
+    raw_body = payload.body.strip()
+    fmt = (payload.format or "html").lower()
+    if fmt == "html" and "<" not in raw_body:
+        html_body = _plain_to_clean_html(raw_body)
+        plain_text = raw_body
+    elif fmt == "html":
+        html_body = raw_body
+        plain_text = _plain_body_snippet(raw_body, max_len=20000)
+    else:
+        html_body = ""
+        plain_text = raw_body
+
+    creds = resolve_user_sending_creds(db, current_user)
+    unsub_url = build_unsubscribe_url(
+        resolve_base_url(db),
+        contact_id=contact.id,
+        send_id=anchor_send.id if anchor_send else None,
+        email=contact.email,
+    )
+
+    try:
+        msg_id, thread_id = send_email(
+            to_email=to_addr,
+            subject=final_subj,
+            body=html_body if fmt == "html" else plain_text,
+            format=fmt,
+            in_reply_to=in_reply_to,
+            references=references,
+            creds=creds,
+            unsubscribe_url=unsub_url,
+            gmail_thread_id=gmail_thread_id,
+        )
+    except Exception as exc:
+        logger.exception("Failed to send quick reply for event %s", event_id)
+        raise HTTPException(500, f"Failed to send reply: {exc}") from exc
+
+    reply_ev = Event(
+        contact_id=contact.id,
+        send_id=anchor_send.id if anchor_send else None,
+        type=EventType.sent,
+        data={
+            "kind": "quick_reply",
+            "gmail_message_id": msg_id,
+            "thread_id": thread_id,
+            "sender_email": creds.get("sender_email"),
+            "to_email": to_addr,
+            "subject": final_subj,
+            "body_text": plain_text,
+            "body_html": html_body,
+        },
+    )
+    db.add(reply_ev)
+
+    if payload.stage is not None and payload.stage != contact.stage:
+        set_stage(db, contact, payload.stage, reason="inbox_quick_reply")
+
+    db.commit()
+    invalidate_analytics_cache()
+    enqueue_contact_sheets_sync(db, contact.id)
+
+    return {
+        "ok": True,
+        "message_id": msg_id,
+        "thread_id": thread_id,
+        "sent_to": to_addr,
+        "subject": final_subj,
+        "contact_stage": contact.stage.value if hasattr(contact.stage, "value") else str(contact.stage),
+    }
 
 
 @router.get("/{campaign_id}/status")

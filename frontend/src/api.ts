@@ -32,6 +32,7 @@ import type {
   MailMergeDraftItem,
   MailMergeDraftPayload,
   InboxReplyItem,
+  InboxThreadResponse,
   AccountMaturityStatus,
   DomainDeliverabilityHealth,
 } from './types';
@@ -388,6 +389,31 @@ export const deleteMailMergeDraft = (draftId: number) =>
 
 export const listInboxReplies = () =>
   http.get<InboxReplyItem[]>('/api/mail-merge/inbox').then((r) => r.data);
+
+export const getInboxReplyThread = (eventId: number) =>
+  http
+    .get<InboxThreadResponse>(`/api/mail-merge/inbox/${eventId}/thread`)
+    .then((r) => r.data);
+
+export const sendInboxQuickReply = (
+  eventId: number,
+  payload: {
+    body: string;
+    subject?: string;
+    format?: 'html' | 'plaintext';
+    stage?: Stage;
+  },
+) =>
+  http
+    .post<{
+      ok: boolean;
+      message_id: string;
+      thread_id: string;
+      sent_to: string;
+      subject: string;
+      contact_stage: Stage;
+    }>(`/api/mail-merge/inbox/${eventId}/reply`, payload)
+    .then((r) => r.data);
 
 export const fetchGoogleSheet = (sheet_url: string) =>
   http

@@ -16,13 +16,18 @@ import {
   updateMailMergeDraft,
   deleteMailMergeDraft,
   listInboxReplies,
+  getInboxReplyThread,
+  sendInboxQuickReply,
+  patchContact,
 } from '../api';
 import type {
   InboxReplyItem,
+  InboxThreadResponse,
   MailMergeDraftItem,
   MailMergeDraftPayload,
   MailMergeFollowUpStep,
   SpamAnalysisResponse,
+  Stage,
   VerifyRecipientsResponse,
 } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -152,6 +157,9 @@ export default function MailMerge() {
   const [localSearch, setLocalSearch] = useState(urlQuery);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused'>('all');
   const [selectedReply, setSelectedReply] = useState<InboxReplyItem | null>(null);
+  const [quickReplyBody, setQuickReplyBody] = useState('');
+  const [isSendingQuickReply, setIsSendingQuickReply] = useState(false);
+  const [isUpdatingReplyStage, setIsUpdatingReplyStage] = useState(false);
 
   useEffect(() => {
     setLocalSearch(urlQuery);
@@ -365,6 +373,76 @@ export default function MailMerge() {
     queryFn: listInboxReplies,
     refetchInterval: 25000,
   });
+
+  const {
+    data: replyThread,
+    isLoading: isThreadLoading,
+    refetch: refetchReplyThread,
+  } = useQuery<InboxThreadResponse>({
+    queryKey: ['inbox-reply-thread', selectedReply?.event_id],
+    queryFn: () => getInboxReplyThread(selectedReply!.event_id),
+    enabled: Boolean(selectedReply?.event_id),
+  });
+
+  const handleTagReplyContactStage = async (nextStage: Stage) => {
+    const cid = replyThread?.contact.id ?? selectedReply?.contact_id;
+    if (!cid) return;
+    setIsUpdatingReplyStage(true);
+    try {
+      await patchContact(cid, { stage: nextStage });
+      setSelectedReply((prev) => (prev ? { ...prev, contact_stage: nextStage } : prev));
+      queryClient.invalidateQueries({ queryKey: ['mail-merge-inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['inbox-reply-thread', selectedReply?.event_id] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      queryClient.invalidateQueries({ queryKey: ['contacts'] });
+      showToastMessage(`Tagged contact as "${nextStage}"`, 'success', 3500);
+    } catch (err: any) {
+      showToastMessage(err?.response?.data?.detail || 'Failed to update contact stage', 'error');
+    } finally {
+      setIsUpdatingReplyStage(false);
+    }
+  };
+
+  const handleSendQuickReply = async (stageOverride?: Stage) => {
+    if (!selectedReply) return;
+    const trimmed = quickReplyBody.trim();
+    if (!trimmed) {
+      showToastMessage('Please write a reply message first.', 'error');
+      return;
+    }
+    setIsSendingQuickReply(true);
+    try {
+      const res = await sendInboxQuickReply(selectedReply.event_id, {
+        body: trimmed,
+        format: 'html',
+        stage: stageOverride,
+      });
+      setQuickReplyBody('');
+      if (res.contact_stage) {
+        setSelectedReply((prev) =>
+          prev ? { ...prev, contact_stage: res.contact_stage } : prev,
+        );
+      }
+      await refetchReplyThread();
+      queryClient.invalidateQueries({ queryKey: ['mail-merge-inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      queryClient.invalidateQueries({ queryKey: ['contacts'] });
+      showToastMessage(
+        stageOverride
+          ? `Sent reply to ${res.sent_to} and tagged "${stageOverride}"`
+          : `Sent threaded reply to ${res.sent_to}`,
+        'success',
+        4500,
+      );
+    } catch (err: any) {
+      showToastMessage(
+        err?.response?.data?.detail || err?.message || 'Failed to send reply',
+        'error',
+      );
+    } finally {
+      setIsSendingQuickReply(false);
+    }
+  };
 
   // One-time migration of any legacy localStorage 'mailmerge_unsent_draft' into backend Drafts
   useEffect(() => {
@@ -1767,6 +1845,11 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                           {d.attachments_count > 0 && (
                             <span>{d.attachments_count} attachment(s)</span>
                           )}
+                          {(d.follow_ups_count ?? 0) > 0 && (
+                            <span className="text-[#0b57d0] font-medium">
+                              +{d.follow_ups_count} follow-up step(s)
+                            </span>
+                          )}
                           {d.updated_at && (
                             <span>Saved {formatDateTime(d.updated_at)}</span>
                           )}
@@ -1866,6 +1949,20 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-amber-50 text-amber-800 border border-amber-200/80 shrink-0 mt-0.5 sm:mt-0">
                         Reply
                       </span>
+
+                      {r.contact_stage && r.contact_stage !== 'replied' && (
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide border shrink-0 mt-0.5 sm:mt-0 ${
+                            r.contact_stage === 'registered'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : r.contact_stage === 'interested'
+                                ? 'bg-blue-50 text-[#0b57d0] border-blue-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {r.contact_stage}
+                        </span>
+                      )}
 
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -2106,11 +2203,14 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         )}
       </div>
 
-      {/* Inbox Reply Reader Modal */}
+      {/* Unified Reply Inbox Thread & Quick Reply Modal */}
       <Modal
         open={!!selectedReply}
-        onClose={() => setSelectedReply(null)}
-        title={selectedReply ? selectedReply.subject : 'Received Reply'}
+        onClose={() => {
+          setSelectedReply(null);
+          setQuickReplyBody('');
+        }}
+        title={replyThread?.reply_subject || selectedReply?.subject || 'Conversation Thread'}
         footer={
           selectedReply ? (
             <>
@@ -2119,6 +2219,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 onClick={() => {
                   const cid = selectedReply.contact_id;
                   setSelectedReply(null);
+                  setQuickReplyBody('');
                   navigate(`/contacts/${cid}`);
                 }}
                 className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
@@ -2131,11 +2232,12 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   onClick={() => {
                     const campId = selectedReply.campaign_id;
                     setSelectedReply(null);
+                    setQuickReplyBody('');
                     navigate(`/campaigns/${campId}`);
                   }}
-                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] rounded-lg hover:bg-[#0842a0] cursor-pointer"
+                  className="px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
                 >
-                  Open Campaign Thread
+                  Campaign Report
                 </button>
               )}
             </>
@@ -2143,30 +2245,155 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         }
       >
         {selectedReply && (
-          <div className="space-y-3 text-xs">
-            <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+          <div className="space-y-3.5 text-xs">
+            {/* Contact Header & One-Click CRM Stage Tagging */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-200">
               <div>
                 <div className="font-semibold text-slate-900 text-sm">
-                  {selectedReply.contact_name || selectedReply.contact_email}
+                  {replyThread?.contact.name ||
+                    selectedReply.contact_name ||
+                    selectedReply.contact_email}
                 </div>
-                <div className="text-slate-500">{selectedReply.contact_email}</div>
+                <div className="text-slate-500">
+                  {replyThread?.contact.email || selectedReply.contact_email}
+                  {(replyThread?.campaign?.name || selectedReply.campaign_name) && (
+                    <span className="ml-2 text-slate-400">
+                      • {replyThread?.campaign?.name || selectedReply.campaign_name}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="text-[11px] text-slate-400 shrink-0">
-                {formatDateTime(selectedReply.created_at)}
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-0.5">
+                  Tag:
+                </span>
+                {(['interested', 'registered', 'replied', 'lost'] as Stage[]).map((st) => {
+                  const currentSt =
+                    replyThread?.contact.stage || selectedReply.contact_stage || 'replied';
+                  const active = currentSt === st;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      disabled={isUpdatingReplyStage}
+                      onClick={() => handleTagReplyContactStage(st)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold capitalize border transition-colors cursor-pointer ${
+                        active
+                          ? st === 'registered'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : st === 'interested'
+                              ? 'bg-[#0b57d0] text-white border-[#0b57d0]'
+                              : st === 'lost'
+                                ? 'bg-rose-600 text-white border-rose-600'
+                                : 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {selectedReply.campaign_name && (
-              <div className="text-[11px] text-slate-500">
-                Campaign:{' '}
-                <span className="font-semibold text-slate-700">
-                  {selectedReply.campaign_name}
-                </span>
-              </div>
-            )}
+            {/* Chronological Conversation Thread */}
+            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+              {isThreadLoading ? (
+                <div className="p-4 text-center text-slate-500">Loading full thread...</div>
+              ) : replyThread && replyThread.messages.length > 0 ? (
+                replyThread.messages.map((msg) => {
+                  const isInbound = msg.direction === 'inbound';
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`p-3 rounded-xl border space-y-1.5 ${
+                        isInbound
+                          ? 'bg-amber-50/50 border-amber-200/80'
+                          : 'bg-slate-50/80 border-slate-200/80'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              isInbound
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-blue-100 text-[#0b57d0]'
+                            }`}
+                          >
+                            {isInbound
+                              ? 'Recipient Reply'
+                              : msg.kind === 'quick_reply'
+                                ? 'Your Quick Reply'
+                                : `Sent Step ${(msg.step_order ?? 0) + 1}`}
+                          </span>
+                          <span className="font-semibold text-slate-800 truncate">
+                            {msg.sender}
+                          </span>
+                        </div>
+                        {msg.timestamp && (
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {formatDateTime(msg.timestamp)}
+                          </span>
+                        )}
+                      </div>
 
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-800 leading-relaxed whitespace-pre-wrap text-xs sm:text-sm">
-              {selectedReply.snippet || 'Reply detected (open Gmail or Campaign Thread for full history).'}
+                      <div className="text-slate-800 leading-relaxed whitespace-pre-wrap text-xs sm:text-[13px]">
+                        {msg.body_text || '(Empty message)'}
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-800 leading-relaxed whitespace-pre-wrap text-xs sm:text-sm">
+                  {selectedReply.body_text ||
+                    selectedReply.snippet ||
+                    'Reply detected.'}
+                </div>
+              )}
+            </div>
+
+            {/* Inline Quick Reply Composer */}
+            <div className="pt-2 border-t border-slate-200 space-y-2.5">
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Quick Reply (threads onto {replyThread?.reply_subject || selectedReply.subject})
+              </label>
+              <textarea
+                rows={4}
+                value={quickReplyBody}
+                onChange={(e) => setQuickReplyBody(e.target.value)}
+                placeholder={`Write your reply to ${
+                  selectedReply.contact_name || selectedReply.contact_email
+                }...`}
+                className="w-full p-3 text-xs sm:text-sm text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0b57d0]/15 focus:border-[#0b57d0] resize-y"
+              />
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSendingQuickReply || !quickReplyBody.trim()}
+                  onClick={() => handleSendQuickReply('interested')}
+                  className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 disabled:opacity-50 text-[#0b57d0] border border-blue-200 text-xs font-semibold cursor-pointer"
+                >
+                  Send &amp; Mark Interested
+                </button>
+                <button
+                  type="button"
+                  disabled={isSendingQuickReply || !quickReplyBody.trim()}
+                  onClick={() => handleSendQuickReply('registered')}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 border border-emerald-200 text-xs font-semibold cursor-pointer"
+                >
+                  Send &amp; Mark Registered
+                </button>
+                <button
+                  type="button"
+                  disabled={isSendingQuickReply || !quickReplyBody.trim()}
+                  onClick={() => handleSendQuickReply()}
+                  className="px-4 py-1.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] disabled:opacity-50 text-white text-xs font-semibold shadow-2xs cursor-pointer"
+                >
+                  {isSendingQuickReply ? 'Sending...' : 'Send Reply'}
+                </button>
+              </div>
             </div>
           </div>
         )}

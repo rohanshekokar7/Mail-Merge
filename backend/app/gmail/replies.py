@@ -203,6 +203,7 @@ def _record_inbound_message(
     body_text: str,
     is_bounce: bool,
     alt_msgids: tuple[str, ...] = (),
+    rfc_message_id: str | None = None,
 ) -> int:
     enrollment = send.enrollment
     contact = enrollment.contact
@@ -236,7 +237,11 @@ def _record_inbound_message(
         return 1
 
     new_text = _strip_quoted_reply(body_text or "")
-    snippet = (new_text or body_text or "").strip().replace("\n", " ")[:200]
+    clean_full_reply = (new_text or body_text or "").strip()
+    snippet = clean_full_reply.replace("\n", " ")[:200]
+    resolved_rfc_id = rfc_message_id or (
+        inbound_msgid if inbound_msgid and inbound_msgid.startswith("<") else None
+    )
 
     db.add(Event(
         contact_id=contact.id,
@@ -244,9 +249,14 @@ def _record_inbound_message(
         type=EventType.replied,
         data={
             "gmail_message_id": inbound_msgid,
+            "rfc_message_id": resolved_rfc_id,
+            "gmail_thread_id": send.gmail_thread_id,
             "in_reply_to": in_reply_to,
             "from": from_addr,
+            "subject": (subject or "")[:500],
             "snippet": snippet,
+            "body_text": clean_full_reply[:50000],
+            "full_text": (body_text or "").strip()[:50000],
         },
     ))
 
@@ -378,6 +388,7 @@ def _poll_gmail_api_user(db: Session, user: User) -> int:
             body_text=body_text,
             is_bounce=is_bounce,
             alt_msgids=(rfc_msgid,) if rfc_msgid else (),
+            rfc_message_id=rfc_msgid or None,
         )
 
     return count
@@ -478,6 +489,7 @@ def _poll_imap(db: Session) -> int:
                 subject=subject,
                 body_text=body_text,
                 is_bounce=is_bounce,
+                rfc_message_id=inbound_msgid or None,
             )
 
         db.commit()

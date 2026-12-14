@@ -486,12 +486,48 @@ export interface InboxReplyItem {
   contact_id: number;
   contact_email: string;
   contact_name?: string | null;
+  contact_stage?: Stage;
   campaign_id?: number | null;
   campaign_name?: string | null;
   enrollment_id?: number | null;
+  send_id?: number | null;
   subject: string;
   snippet: string;
+  body_text?: string;
+  full_text?: string;
   created_at: string;
+}
+
+export interface InboxThreadMessage {
+  id: string;
+  event_id?: number;
+  direction: 'inbound' | 'outbound';
+  kind: 'campaign_step' | 'recipient_reply' | 'quick_reply';
+  step_order?: number;
+  sender: string;
+  subject: string;
+  body_text: string;
+  body_html?: string;
+  full_raw_text?: string;
+  timestamp: string;
+}
+
+export interface InboxThreadResponse {
+  event_id: number;
+  reply_subject: string;
+  contact: {
+    id: number;
+    email: string;
+    name?: string | null;
+    stage: Stage;
+    unsubscribed: boolean;
+    custom_fields: Record<string, unknown>;
+  };
+  campaign?: {
+    id: number;
+    name: string;
+  } | null;
+  messages: InboxThreadMessage[];
 }
 
 export interface MailMergeExecuteResponse {
