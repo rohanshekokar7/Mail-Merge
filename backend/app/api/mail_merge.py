@@ -958,19 +958,45 @@ def execute_mail_merge(
     if campaign.sheet_sync_enabled and campaign.sheet_id:
         enqueue_campaign_sheet_sync(campaign.id)
 
-    # 5. Safe sending: cap immediate burst to <=25/hr and user's matured daily quota,
-    #    and schedule remaining emails into exact office-hours slots.
+    # 5. Safe sending: cap immediate burst to <=25/hr (ONLY during corporate working hours)
+    #    and user's matured daily quota, and distribute all remaining or scheduled emails
+    #    into multi-hour corporate-window batches.
     immediate_ids: list[int] = []
     queued_ids: list[int] = []
-    plan = compute_safe_schedule_plan(db, len(send_ids), user=current_user)
 
-    if payload.send_mode == "immediate" and send_ids:
-        immediate_limit = plan["immediate_count"]
+    scheduled_base_utc: Optional[datetime] = None
+    is_future_day_schedule = False
+    if payload.send_mode != "immediate" and payload.scheduled_at:
+        try:
+            parsed_sched = datetime.fromisoformat(payload.scheduled_at.replace("Z", "+00:00"))
+            if parsed_sched.tzinfo is not None:
+                parsed_sched = parsed_sched.astimezone(timezone.utc)
+            else:
+                parsed_sched = parsed_sched.replace(tzinfo=timezone.utc)
+            now_utc_aware = datetime.now(timezone.utc)
+            if parsed_sched > now_utc_aware:
+                scheduled_base_utc = parsed_sched
+                is_future_day_schedule = parsed_sched.date() > now_utc_aware.date()
+        except Exception:
+            scheduled_base_utc = None
+
+    plan = compute_safe_schedule_plan(
+        db,
+        len(send_ids),
+        now_utc=scheduled_base_utc,
+        sent_today=0 if is_future_day_schedule else None,
+        sent_last_hour=0 if scheduled_base_utc is not None else None,
+        user=current_user,
+        allow_immediate=(payload.send_mode == "immediate"),
+    )
+
+    if send_ids:
+        immediate_limit = plan["immediate_count"] if payload.send_mode == "immediate" else 0
         immediate_ids = send_ids[:immediate_limit]
         queued_ids = send_ids[immediate_limit:]
         slots = plan["scheduled_slots_utc"]
 
-        if queued_ids:
+        if queued_ids and slots:
             queued_rows = db.scalars(
                 select(ScheduledSend).where(ScheduledSend.id.in_(queued_ids))
             ).all()

@@ -125,6 +125,7 @@ def compute_safe_schedule_plan(
     batch_gap_minutes: int = 60,
     user: User | None = None,
     sent_last_hour: int | None = None,
+    allow_immediate: bool = True,
 ) -> dict:
     """Compute exact office-hours-aware send slots and completion estimate.
 
@@ -187,10 +188,11 @@ def compute_safe_schedule_plan(
             "scheduled_slots_utc": [],
         }
 
-    # Immediate safe burst respects BOTH remaining_today AND remaining_this_hour (<= 25/hr)
-    if total_count <= remaining_this_hour:
-        immediate_count = total_count
-    elif in_window_now and remaining_this_hour > 0:
+    # Immediate safe burst strictly requires:
+    # 1. allow_immediate=True
+    # 2. Current time is inside corporate working hours (`in_window_now`)
+    # 3. User has remaining daily matured quota AND remaining 25/hr rolling quota
+    if allow_immediate and in_window_now and remaining_this_hour > 0:
         immediate_count = min(total_count, remaining_this_hour)
     else:
         immediate_count = 0
@@ -219,8 +221,8 @@ def compute_safe_schedule_plan(
             cap_for_day[d_iter] = cur_c
         return cap_for_day[target_day]
 
-    # Wait 60 minutes after an immediate burst (or if current hour budget is exhausted)
-    if immediate_count > 0 or remaining_this_hour == 0:
+    # Wait 60 minutes after an immediate burst (or if current hour budget is already exhausted while in-window)
+    if immediate_count > 0 or (allow_immediate and in_window_now and remaining_this_hour == 0):
         cursor_local = now_local + timedelta(minutes=batch_gap_minutes)
     else:
         cursor_local = now_local

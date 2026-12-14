@@ -139,7 +139,7 @@ def _schedule_local_task(delay_seconds: float, fn: Callable[..., Any], *args: An
 def execute_single_send_sync(send_id: int, enforce_rate_limits: bool = True) -> dict[str, Any]:
     """Execute one ScheduledSend safely with matured daily & 25/hr rate-limit checks."""
     from .campaigns.scheduler import send_one_now
-    from .campaigns.window import next_in_window
+    from .campaigns.window import is_in_window, next_in_window
     from .db import SessionLocal
     from .maturing import evaluate_user_maturity, user_sends_last_hour, user_sends_today
     from .models import ScheduledSend, SendStatus
@@ -152,6 +152,10 @@ def execute_single_send_sync(send_id: int, enforce_rate_limits: bool = True) -> 
             s_row = db.get(ScheduledSend, send_id)
             if not s_row or s_row.status != SendStatus.pending:
                 return {"send_id": send_id, "outcome": "already_processed"}
+            if not is_in_window(db=db):
+                s_row.send_at = next_in_window(datetime.utcnow(), db=db)
+                db.commit()
+                return {"send_id": send_id, "outcome": "deferred_outside_office_hours"}
             camp_user = s_row.enrollment.campaign.user
             uid = camp_user.id if camp_user else None
             d_cap = (
