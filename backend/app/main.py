@@ -43,7 +43,7 @@ from .api import mail_merge as mail_merge_api
 from .gmail.auth import connection_ok
 from .cache import cache_status
 from .task_queue import queue_status, shutdown_task_executor
-from .settings_store import resolve_email_creds
+from .settings_store import record_detected_public_base_url, resolve_email_creds
 from .db import get_db
 from fastapi import Depends
 from sqlalchemy.orm import Session
@@ -123,6 +123,10 @@ async def basic_auth_gate(request: Request, call_next):
 
 @app.middleware("http")
 async def request_logging(request: Request, call_next):
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    if host:
+        record_detected_public_base_url(proto, host)
     rid = uuid.uuid4().hex[:8]
     start = time.time()
     body_preview = ""

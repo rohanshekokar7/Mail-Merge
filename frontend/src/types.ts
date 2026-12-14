@@ -277,7 +277,10 @@ export type EmailStatus = {
   imap_ok: boolean;
   error: string | null;
   sender_email: string;
+  sender_name?: string;
+  smtp_password_set?: boolean;
   google_connected?: boolean;
+  google_oauth_configured?: boolean;
 };
 
 export interface Settings {

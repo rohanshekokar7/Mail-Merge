@@ -39,6 +39,30 @@ SCHEDULING_KEYS: tuple[str, ...] = (
 
 MASK = "********"
 
+_DETECTED_PUBLIC_BASE_URL: str = ""
+
+
+def record_detected_public_base_url(scheme: str, host: str) -> None:
+    """Cache the live public origin seen on incoming HTTP requests (e.g. https://mail.ecell-iitkgp.co.in)
+    so tracking pixels, click redirects, and RFC 8058 unsubscribe URLs automatically align with the
+    deployed HTTPS domain even when BASE_URL was left at localhost.
+    """
+    global _DETECTED_PUBLIC_BASE_URL
+    clean_host = (host or "").split(",")[0].strip()
+    if not clean_host:
+        return
+    hostname_only = clean_host.split(":", 1)[0].strip().lower()
+    if hostname_only in {"localhost", "127.0.0.1", "0.0.0.0", "testserver", ""}:
+        return
+    clean_scheme = (scheme or "https").split(",")[0].strip().lower()
+    if clean_scheme not in {"http", "https"}:
+        clean_scheme = "https"
+    candidate = f"{clean_scheme}://{clean_host}".rstrip("/")
+    # Prefer HTTPS once seen
+    if _DETECTED_PUBLIC_BASE_URL.startswith("https://") and not candidate.startswith("https://"):
+        return
+    _DETECTED_PUBLIC_BASE_URL = candidate
+
 
 def get_setting(db: Session, key: str, default: Any = None) -> Any:
     row = db.get(Setting, key)
@@ -174,7 +198,10 @@ def resolve_daily_send_cap(db: Optional[Session] = None) -> int:
 def resolve_base_url(db: Optional[Session] = None) -> str:
     """Effective public BASE_URL for tracking pixels, click redirects, and RFC 8058 unsubscribe.
 
-    Reads DB `base_url` override first, falling back to `BASE_URL` env / config.
+    Priority:
+    1. Explicit non-localhost DB `base_url` override or `BASE_URL` env/config.
+    2. Live auto-detected public HTTPS origin from incoming requests (`_DETECTED_PUBLIC_BASE_URL`).
+    3. Local development fallback (`http://localhost:8000`).
     """
     from .config import settings as cfg
 
@@ -183,8 +210,25 @@ def resolve_base_url(db: Optional[Session] = None) -> str:
         from .db import SessionLocal
         db = SessionLocal()
     try:
-        raw = get_credential(db, "base_url") or cfg.BASE_URL
-        return (raw or "http://localhost:8000").strip().rstrip("/")
+        db_val = (get_credential(db, "base_url") or "").strip().rstrip("/")
+        cfg_val = (cfg.BASE_URL or "").strip().rstrip("/")
+
+        def _is_local(u: str) -> bool:
+            low = u.lower()
+            return (
+                not low
+                or "://localhost" in low
+                or "://127.0.0.1" in low
+                or "://0.0.0.0" in low
+            )
+
+        if db_val and not _is_local(db_val):
+            return db_val
+        if cfg_val and not _is_local(cfg_val):
+            return cfg_val
+        if _DETECTED_PUBLIC_BASE_URL:
+            return _DETECTED_PUBLIC_BASE_URL
+        return db_val or cfg_val or "http://localhost:8000"
     finally:
         if own:
             db.close()
