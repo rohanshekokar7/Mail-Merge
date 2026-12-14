@@ -30,7 +30,7 @@ function toEditorHtml(rawHtml: string): string {
   if (!rawHtml) return '';
   // Match HTML tags first so {{ variables }} inside attributes (e.g. href="{{ unsubscribe_url }}")
   // remain untouched, while text-node Jinja2 expressions ({{ poc | default("Team") }}) render as tokens.
-  return rawHtml.replace(/(<[^>]+>)|(\{\{[^{}<>]+\}\})/g, (full, htmlTag, jinjaExpr) => {
+  return rawHtml.replace(/(<[^>]+>)|(\{\{[^{}<>]+\}\})/g, (_full, htmlTag, jinjaExpr) => {
     if (htmlTag) return htmlTag;
     const normalized = String(jinjaExpr).trim();
     return `<span class="streak-token" data-token="true" contenteditable="false">${escapeHtmlText(normalized)}</span>`;
