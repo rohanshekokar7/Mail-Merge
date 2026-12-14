@@ -413,6 +413,14 @@ export default function MailMerge() {
     enabled: Boolean(selectedReply?.event_id),
   });
 
+  const threadScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (replyThread && threadScrollRef.current) {
+      threadScrollRef.current.scrollTop = threadScrollRef.current.scrollHeight;
+    }
+  }, [replyThread?.messages.length, selectedReply?.event_id]);
+
   const handleTagReplyContactStage = async (nextStage: Stage) => {
     const cid = replyThread?.contact.id ?? selectedReply?.contact_id;
     if (!cid) return;
@@ -1644,7 +1652,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
   const folderSubtitle = FOLDER_SUBTITLES[activeFolder];
 
   return (
-    <div className="relative w-full space-y-4 pb-16 animate-enter">
+    <div className="relative w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
       {/* Hidden CSV Input */}
       <input
         ref={fileInputRef}
@@ -1655,7 +1663,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       />
 
       {/* Workspace Header Card */}
-      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
         <div>
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
             {folderTitle}
@@ -1700,7 +1708,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
       {/* Quick Summary KPIs on Main Workspace */}
       {activeFolder === 'all' && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
           <StatCard
             label="Outreach Batches"
             value={workspaceTotals.campaignsCount}
@@ -1743,9 +1751,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       )}
 
       {/* Unified Section List Card */}
-      <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden">
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl overflow-hidden flex-1 min-h-[360px] flex flex-col">
         {/* Filter & Search Bar */}
-        <div className="bg-slate-50/70 px-4 py-3 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="bg-slate-50/90 px-4 py-2.5 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-semibold text-slate-700">
               {activeFolder === 'all' ? 'Outreach Campaigns' : folderTitle}
@@ -1806,11 +1814,11 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         </div>
 
         {isSectionLoading ? (
-          <div className="p-10 text-center text-sm text-slate-500">
+          <div className="flex-1 flex flex-col items-center justify-center p-10 text-center text-sm text-slate-500">
             Loading {folderTitle.toLowerCase()}...
           </div>
         ) : visibleEntries.length === 0 ? (
-          <div className="p-12 text-center space-y-3">
+          <div className="flex-1 flex flex-col items-center justify-center p-8 sm:p-12 text-center space-y-3">
             <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
               <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path
@@ -1847,7 +1855,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
             {visibleEntries.map((entry) => {
               const isStarred = isItemInSet(starredIds, entry);
               const isTrashed = isItemInSet(trashedIds, entry);
@@ -2276,6 +2284,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       {/* Unified Reply Inbox Thread & Quick Reply Modal */}
       <Modal
         open={!!selectedReply}
+        size="xl"
         onClose={() => {
           setSelectedReply(null);
           setQuickReplyBody('');
@@ -2315,16 +2324,16 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         }
       >
         {selectedReply && (
-          <div className="space-y-3.5 text-xs">
+          <div className="flex-1 min-h-0 flex flex-col gap-3 text-xs">
             {/* Contact Header & One-Click CRM Stage Tagging */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-200">
-              <div>
-                <div className="font-semibold text-slate-900 text-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200 shrink-0">
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-900 text-sm truncate">
                   {replyThread?.contact.name ||
                     selectedReply.contact_name ||
                     selectedReply.contact_email}
                 </div>
-                <div className="text-slate-500">
+                <div className="text-slate-500 truncate">
                   {replyThread?.contact.email || selectedReply.contact_email}
                   {(replyThread?.campaign?.name || selectedReply.campaign_name) && (
                     <span className="ml-2 text-slate-400">
@@ -2334,7 +2343,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-0.5">
                   Tag:
                 </span>
@@ -2367,10 +2376,13 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               </div>
             </div>
 
-            {/* Chronological Conversation Thread */}
-            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+            {/* Chronological Conversation Thread (scrolls smoothly with historical messages) */}
+            <div
+              ref={threadScrollRef}
+              className="flex-1 min-h-[160px] max-h-[44dvh] overflow-y-auto space-y-2.5 pr-1"
+            >
               {isThreadLoading ? (
-                <div className="p-4 text-center text-slate-500">Loading full thread...</div>
+                <div className="p-6 text-center text-slate-500">Loading full thread...</div>
               ) : replyThread && replyThread.messages.length > 0 ? (
                 replyThread.messages.map((msg) => {
                   const isInbound = msg.direction === 'inbound';
@@ -2424,19 +2436,19 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               )}
             </div>
 
-            {/* Inline Quick Reply Composer */}
-            <div className="pt-2 border-t border-slate-200 space-y-2.5">
+            {/* Inline Quick Reply Composer (pinned cleanly below scrollable thread) */}
+            <div className="pt-2.5 border-t border-slate-200 space-y-2 shrink-0">
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 Quick Reply (threads onto {replyThread?.reply_subject || selectedReply.subject})
               </label>
               <textarea
-                rows={4}
+                rows={3}
                 value={quickReplyBody}
                 onChange={(e) => setQuickReplyBody(e.target.value)}
                 placeholder={`Write your reply to ${
                   selectedReply.contact_name || selectedReply.contact_email
                 }...`}
-                className="w-full p-3 text-xs sm:text-sm text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0b57d0]/15 focus:border-[#0b57d0] resize-y"
+                className="w-full p-2.5 text-xs sm:text-sm text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0b57d0]/15 focus:border-[#0b57d0] resize-y max-h-36"
               />
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <button
@@ -2489,9 +2501,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
       {/* STEP 1: RECIPIENT IMPORT MODAL (CSV File OR Google Sheet Link) */}
       {isCsvPromptOpen && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-3 sm:p-4">
-          <div className="bg-white rounded-2xl shadow-elevated max-w-lg w-full overflow-hidden border border-slate-200 animate-scale-in">
-            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-3.5">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-xl w-full max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200 animate-scale-in">
+            <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between shrink-0">
               <span className="font-semibold text-sm">Import Recipients for Mail Merge</span>
               <button
                 type="button"
@@ -2506,7 +2518,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               </button>
             </div>
 
-            <div className="px-5 sm:px-6 pt-5">
+            <div className="px-5 sm:px-6 pt-4 shrink-0">
               <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
                 <button
                   type="button"
@@ -2545,7 +2557,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               </div>
             </div>
 
-            <div className="p-5 sm:p-6 pt-4 space-y-5">
+            <div className="px-5 sm:px-6 py-4 space-y-4 overflow-y-auto flex-1 min-h-0">
               {importSourceTab === 'csv' ? (
                 <>
                   <div>
@@ -2574,14 +2586,14 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       }
                     }}
                     onClick={() => fileInputRef.current?.click()}
-                    className={`border-2 border-dashed rounded-xl p-7 text-center cursor-pointer transition-all ${
+                    className={`border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-all ${
                       isDraggingCsv
                         ? 'border-[#0b57d0] bg-blue-50/70'
                         : 'border-slate-300 hover:border-[#0b57d0] hover:bg-slate-50/80'
                     }`}
                   >
-                    <div className="w-12 h-12 rounded-full bg-[#e8f0fe] text-[#0b57d0] mx-auto flex items-center justify-center mb-3">
-                      <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+                    <div className="w-11 h-11 rounded-full bg-[#e8f0fe] text-[#0b57d0] mx-auto flex items-center justify-center mb-2.5">
+                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
                       </svg>
                     </div>
@@ -2597,7 +2609,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                         e.stopPropagation();
                         fileInputRef.current?.click();
                       }}
-                      className="mt-4 inline-flex items-center gap-2 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xs cursor-pointer transition-colors"
+                      className="mt-3.5 inline-flex items-center gap-2 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold px-5 py-2 rounded-full shadow-xs cursor-pointer transition-colors"
                     >
                       Choose CSV File
                     </button>
@@ -2669,36 +2681,36 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   </div>
                 </>
               )}
+            </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
+            <div className="px-5 sm:px-6 py-3 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between gap-2 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={loadSampleDataset}
+                className="text-[#0b57d0] hover:underline font-medium cursor-pointer"
+              >
+                Load sample contacts (4)
+              </button>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={loadSampleDataset}
-                  className="text-[#0b57d0] hover:underline font-medium cursor-pointer"
+                  onClick={() => {
+                    setIsCsvPromptOpen(false);
+                    setIsComposeOpen(true);
+                    setIsMaximized(true);
+                    setIsMinimized(false);
+                  }}
+                  className="px-3 py-1.5 text-slate-600 hover:bg-slate-200/60 rounded-md cursor-pointer"
                 >
-                  Load sample contacts (4)
+                  Open Blank Composer
                 </button>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsCsvPromptOpen(false);
-                      setIsComposeOpen(true);
-                      setIsMaximized(true);
-                      setIsMinimized(false);
-                    }}
-                    className="px-3 py-1.5 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
-                  >
-                    Open Blank Composer
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsCsvPromptOpen(false)}
-                    className="px-3 py-1.5 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCsvPromptOpen(false)}
+                  className="px-3 py-1.5 text-slate-600 hover:bg-slate-200/60 rounded-md cursor-pointer"
+                >
+                  Cancel
+                </button>
               </div>
             </div>
           </div>
@@ -2716,8 +2728,8 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               isMinimized
                 ? 'bottom-0 right-4 sm:right-8 w-72 sm:w-80 h-11 rounded-t-xl overflow-hidden'
                 : isMaximized
-                  ? 'inset-0 sm:inset-3 lg:inset-4 w-auto h-auto sm:rounded-2xl'
-                  : 'bottom-0 right-0 sm:right-6 w-full sm:w-[680px] sm:max-w-[calc(100vw-2rem)] h-[92dvh] sm:h-[600px] sm:max-h-[calc(100dvh-3rem)] rounded-t-xl'
+                  ? 'inset-0 sm:inset-1.5 lg:inset-2 w-auto h-auto sm:rounded-2xl'
+                  : 'bottom-0 right-0 sm:right-4 w-full sm:w-[720px] sm:max-w-[calc(100vw-1.5rem)] h-[92dvh] sm:h-[640px] sm:max-h-[calc(100dvh-1.5rem)] rounded-t-xl'
             }`}
           >
             {/* 1. Titlebar */}
@@ -2941,8 +2953,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                           </button>
                         </div>
                       ) : (
-                        <div className="flex-1 overflow-auto bg-white">
-                          <table className="w-full text-left border-collapse text-xs">
+                        <>
+                          <div className="flex-1 min-h-0 overflow-auto bg-white">
+                            <table className="w-full text-left border-collapse text-xs">
                             <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 z-10">
                               <tr>
                                 <th className="py-2 px-3 font-semibold w-9">#</th>
@@ -3005,11 +3018,19 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                                       <td className="py-2 px-3 text-slate-600">{rec.name}</td>
                                     </>
                                   )}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                          <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 flex items-center justify-between gap-2 shrink-0">
+                            <span>
+                              {recipients.length} row{recipients.length === 1 ? '' : 's'} •{' '}
+                              {csvHeaders.length || 2} columns
+                            </span>
+                            <span className="text-slate-400">Click row to preview</span>
+                          </div>
+                        </>
                       )}
                     </div>
                   )}
@@ -3328,7 +3349,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto pr-1">
                             {reusableTemplates
                               .filter(
                                 (t) =>
@@ -3618,7 +3639,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                     {/* Attached Files Strip */}
                     {attachments.length > 0 && (
-                      <div className="bg-slate-50 border-t border-slate-200 px-3.5 py-2 flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="bg-slate-50 border-t border-slate-200 px-3.5 py-1.5 flex flex-wrap items-center gap-1.5 max-h-16 overflow-y-auto shrink-0">
                         {attachments.map((att, idx) => (
                           <span
                             key={`${att.filename}-${idx}`}
@@ -3700,7 +3721,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                     <div
                       className={`${
                         mobileComposeTab === 'preview' ? 'flex flex-1' : 'hidden lg:flex'
-                      } lg:w-[32%] xl:w-[30%] lg:min-w-[300px] lg:flex-initial border-l border-slate-200 bg-slate-50/70 flex-col min-h-0 overflow-y-auto p-3.5 space-y-3.5`}
+                      } lg:w-[32%] xl:w-[30%] lg:min-w-[300px] lg:flex-initial border-l border-slate-200 bg-slate-50/70 flex-col min-h-0 overflow-y-auto p-3 space-y-3`}
                     >
                       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
                         <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
@@ -3793,7 +3814,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                               Rendered Message
                             </div>
                             <div
-                              className="prose prose-sm max-w-none text-xs text-slate-800 bg-slate-50/60 border border-slate-100 rounded-lg p-3 max-h-60 overflow-y-auto"
+                              className="prose prose-sm max-w-none text-xs text-slate-800 bg-slate-50/60 border border-slate-100 rounded-lg p-3 max-h-72 overflow-y-auto"
                               dangerouslySetInnerHTML={{
                                 __html: livePreview?.body || body,
                               }}
@@ -4111,9 +4132,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
       {/* Schedule Send Modal */}
       {showScheduleModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-elevated max-w-sm w-full overflow-hidden border border-slate-200 animate-scale-in">
-            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-3.5">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-sm w-full max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200 animate-scale-in">
+            <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between shrink-0">
               <h3 className="text-sm font-semibold">Schedule send</h3>
               <button
                 type="button"
@@ -4127,7 +4148,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               <div className="space-y-2">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Quick options
@@ -4177,24 +4198,24 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0b57d0]"
                 />
               </div>
+            </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowScheduleModal(false)}
-                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isSending}
-                  onClick={handleScheduleSend}
-                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-full shadow-xs cursor-pointer"
-                >
-                  {isSending ? 'Scheduling...' : 'Schedule send'}
-                </button>
-              </div>
+            <div className="px-5 py-3 bg-slate-50/80 border-t border-slate-100 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowScheduleModal(false)}
+                className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-200/60 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSending}
+                onClick={handleScheduleSend}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-full shadow-xs cursor-pointer"
+              >
+                {isSending ? 'Scheduling...' : 'Schedule send'}
+              </button>
             </div>
           </div>
         </div>
@@ -4202,9 +4223,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
       {/* Manage Signatures Modal */}
       {showSignatureModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-elevated max-w-md w-full overflow-hidden border border-slate-200 animate-scale-in">
-            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-3.5">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-lg w-full max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200 animate-scale-in">
+            <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between shrink-0">
               <h3 className="text-sm font-semibold">
                 {editingSigId ? 'Edit Signature' : 'Create Signature'}
               </h3>
@@ -4220,7 +4241,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Signature Name
@@ -4240,43 +4261,43 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 </label>
                 <SignatureEditor value={sigContentInput} onChange={setSigContentInput} />
               </div>
+            </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                {editingSigId ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const remaining = signatures.filter((s) => s.id !== editingSigId);
-                      persistSignatures(remaining);
-                      if (activeSignatureId === editingSigId) {
-                        applySignature(null);
-                      }
-                      setShowSignatureModal(false);
-                    }}
-                    className="text-xs text-rose-600 hover:underline font-medium cursor-pointer"
-                  >
-                    Delete signature
-                  </button>
-                ) : (
-                  <span />
-                )}
+            <div className="px-5 py-3 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between shrink-0">
+              {editingSigId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const remaining = signatures.filter((s) => s.id !== editingSigId);
+                    persistSignatures(remaining);
+                    if (activeSignatureId === editingSigId) {
+                      applySignature(null);
+                    }
+                    setShowSignatureModal(false);
+                  }}
+                  className="text-xs text-rose-600 hover:underline font-medium cursor-pointer"
+                >
+                  Delete signature
+                </button>
+              ) : (
+                <span />
+              )}
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowSignatureModal(false)}
-                    className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveSignature}
-                    className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-full shadow-xs cursor-pointer"
-                  >
-                    Save &amp; Insert
-                  </button>
-                </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSignatureModal(false)}
+                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-200/60 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveSignature}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-full shadow-xs cursor-pointer"
+                >
+                  Save &amp; Insert
+                </button>
               </div>
             </div>
           </div>
@@ -4285,9 +4306,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
       {/* Test Email Modal */}
       {showTestModal && (
-        <div className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-elevated max-w-md w-full overflow-hidden border border-slate-200 animate-scale-in">
-            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+        <div className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-3.5">
+          <div className="bg-white rounded-2xl shadow-elevated max-w-md w-full max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200 animate-scale-in">
+            <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between shrink-0">
               <h3 className="text-sm font-semibold">Send Test Email</h3>
               <button
                 type="button"
@@ -4300,7 +4321,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 </svg>
               </button>
             </div>
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700">Send test to</label>
                 <input
@@ -4314,23 +4335,23 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   Renders and sends a personalized preview using the first recipient row.
                 </p>
               </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowTestModal(false)}
-                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isSending}
-                  onClick={handleSendTest}
-                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-full shadow-xs cursor-pointer"
-                >
-                  {isSending ? 'Sending...' : 'Send Test Now'}
-                </button>
-              </div>
+            </div>
+            <div className="px-5 py-3 bg-slate-50/80 border-t border-slate-100 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowTestModal(false)}
+                className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-200/60 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSending}
+                onClick={handleSendTest}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-full shadow-xs cursor-pointer"
+              >
+                {isSending ? 'Sending...' : 'Send Test Now'}
+              </button>
             </div>
           </div>
         </div>
