@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import secrets
 from datetime import datetime
@@ -21,6 +22,53 @@ logger = logging.getLogger("app")
 
 _SERIALIZER = URLSafeTimedSerializer(settings.TRACKING_SECRET, salt="user-auth-token")
 TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 7  # 7 days
+
+SUPER_ADMIN_EMAIL = "anantbhaidav@gmail.com"
+DEFAULT_ALLOWED_DOMAINS: frozenset[str] = frozenset({"ecell-iitkgp.co.in"})
+DEFAULT_ALLOWED_EMAILS: frozenset[str] = frozenset({SUPER_ADMIN_EMAIL})
+
+ALLOWED_EMAIL_POLICY_MSG = (
+    "Access denied: Only official @ecell-iitkgp.co.in cell mail IDs and "
+    "anantbhaidav@gmail.com are permitted to log in or connect Google OAuth."
+)
+
+
+def get_allowed_auth_policy() -> tuple[set[str], set[str]]:
+    """Return (allowed_domains, allowed_exact_emails) for portal login & OAuth."""
+    domains = set(DEFAULT_ALLOWED_DOMAINS)
+    raw_doms = (os.getenv("ALLOWED_EMAIL_DOMAINS") or "").strip()
+    for d in raw_doms.split(","):
+        clean_d = d.strip().lower().lstrip("@")
+        if clean_d:
+            domains.add(clean_d)
+
+    emails = set(DEFAULT_ALLOWED_EMAILS)
+    raw_emails = (os.getenv("ALLOWED_GOOGLE_EMAILS") or "").strip()
+    for e in raw_emails.split(","):
+        clean_e = e.strip().lower()
+        if clean_e and "@" in clean_e:
+            # Never allow wildcard personal gmail addresses unless explicitly listed
+            e_dom = clean_e.split("@", 1)[1]
+            if e_dom in domains or clean_e == SUPER_ADMIN_EMAIL:
+                emails.add(clean_e)
+
+    return domains, emails
+
+
+def is_allowed_portal_email(email: Optional[str]) -> bool:
+    """Strictly allow only @ecell-iitkgp.co.in cell emails and anantbhaidav@gmail.com."""
+    clean = (email or "").strip().lower()
+    if not clean or " " in clean or "@" not in clean:
+        return False
+    local, _, domain = clean.partition("@")
+    if not local or not domain:
+        return False
+    allowed_domains, allowed_emails = get_allowed_auth_policy()
+    if clean in allowed_emails:
+        return True
+    if domain in allowed_domains:
+        return True
+    return False
 
 
 def hash_password(password: str) -> tuple[str, str]:
@@ -90,6 +138,8 @@ def get_current_user(
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account not found.")
+    if not is_allowed_portal_email(user.email):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ALLOWED_EMAIL_POLICY_MSG)
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account has been deactivated.")
 
@@ -109,7 +159,7 @@ def get_current_user_optional(
         user_id = payload.get("sub")
         if user_id:
             user = db.get(User, user_id)
-            if user and user.is_active:
+            if user and user.is_active and is_allowed_portal_email(user.email):
                 return user
     except Exception:
         pass
@@ -207,23 +257,78 @@ def resolve_user_sending_creds(db: Session, user: Optional[User]) -> dict:
 
 
 def seed_default_admin_if_empty(db: Session) -> None:
-    """Ensure at least one admin account exists on initial application boot."""
-    # Check for existing admin or user
-    existing_admin = db.scalar(select(User).where(User.role == UserRole.admin).limit(1))
-    if existing_admin is None:
-        logger.info("Initializing default administrator account: admin@mailmerge.com")
+    """Ensure authorized E-Cell admin accounts exist and unauthorized non-cell accounts are disabled."""
+    changed = False
+
+    # 1. Migrate legacy placeholder admin@mailmerge.com / .local to admin@ecell-iitkgp.co.in
+    target_cell_admin = "admin@ecell-iitkgp.co.in"
+    cell_admin = db.scalar(select(User).where(User.email == target_cell_admin))
+    legacy_admins = db.scalars(
+        select(User).where(User.email.in_(["admin@mailmerge.com", "admin@mailmerge.local"]))
+    ).all()
+    for leg in legacy_admins:
+        if cell_admin is None:
+            leg.email = target_cell_admin
+            leg.smtp_username = target_cell_admin
+            leg.role = UserRole.admin
+            leg.is_active = True
+            cell_admin = leg
+            changed = True
+        else:
+            if leg.is_active or leg.google_refresh_token:
+                leg.is_active = False
+                leg.google_refresh_token = None
+                leg.google_access_token = None
+                changed = True
+
+    # 2. Ensure admin@ecell-iitkgp.co.in exists
+    if cell_admin is None:
+        logger.info("Initializing E-Cell administrator account: %s", target_cell_admin)
         h, s = hash_password("admin123")
-        admin = User(
-            email="admin@mailmerge.com",
-            name="System Administrator",
+        cell_admin = User(
+            email=target_cell_admin,
+            name="E-Cell Administrator",
             hashed_password=h,
             salt=s,
             role=UserRole.admin,
             is_active=True,
-            sender_name="System Administrator",
+            sender_name="Entrepreneurship Cell, IIT Kharagpur",
+            smtp_username=target_cell_admin,
         )
-        db.add(admin)
-        db.commit()
-    elif existing_admin.email == "admin@mailmerge.local":
-        existing_admin.email = "admin@mailmerge.com"
+        db.add(cell_admin)
+        changed = True
+
+    # 3. Ensure anantbhaidav@gmail.com is provisioned as active Admin
+    super_admin = db.scalar(select(User).where(User.email == SUPER_ADMIN_EMAIL))
+    if super_admin is None:
+        h, s = hash_password("admin123")
+        super_admin = User(
+            email=SUPER_ADMIN_EMAIL,
+            name="Anant Bhaidav",
+            hashed_password=h,
+            salt=s,
+            role=UserRole.admin,
+            is_active=True,
+            sender_name="Entrepreneurship Cell, IIT Kharagpur",
+            smtp_username=SUPER_ADMIN_EMAIL,
+        )
+        db.add(super_admin)
+        changed = True
+    else:
+        if super_admin.role != UserRole.admin or not super_admin.is_active:
+            super_admin.role = UserRole.admin
+            super_admin.is_active = True
+            changed = True
+
+    # 4. Deactivate and clear OAuth tokens on any previously created non-allowed accounts
+    all_users = db.scalars(select(User)).all()
+    for u in all_users:
+        if not is_allowed_portal_email(u.email):
+            if u.is_active or u.google_refresh_token or u.google_access_token:
+                u.is_active = False
+                u.google_refresh_token = None
+                u.google_access_token = None
+                changed = True
+
+    if changed:
         db.commit()

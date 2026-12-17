@@ -15,8 +15,10 @@ from ..models import (
     User, UserRole, Campaign, Enrollment, ScheduledSend, SendStatus, Contact, Event, EventType,
 )
 from ..auth_utils import (
+    ALLOWED_EMAIL_POLICY_MSG,
     hash_password,
     get_current_admin,
+    is_allowed_portal_email,
 )
 from ..maturing import evaluate_user_maturity
 
@@ -168,6 +170,8 @@ def create_admin_user(
     db: Session = Depends(get_db),
 ):
     clean_email = payload.email.strip().lower()
+    if not is_allowed_portal_email(clean_email):
+        raise HTTPException(status_code=400, detail=ALLOWED_EMAIL_POLICY_MSG)
     existing = db.scalar(select(User).where(User.email == clean_email))
     if existing:
         raise HTTPException(status_code=400, detail="A user with this email already exists.")
