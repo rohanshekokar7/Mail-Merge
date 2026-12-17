@@ -554,7 +554,7 @@ export default function MailMerge() {
     setMobileComposeTab('compose');
   }, []);
 
-  // Pick up any template launched via "Use in Mail Merge" from /templates
+  // Pick up any template launched via "Use Sequence in Mail Merge" from /templates
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem('mailmerge_preload_template');
@@ -564,10 +564,28 @@ export default function MailMerge() {
       prepareFreshDraftSession();
       setSubject(tpl.subject || '');
       setBody(tpl.body || DEFAULT_BODY_HTML);
+      const embeddedFollowUps: MailMergeFollowUpStep[] = Array.isArray(tpl.follow_ups)
+        ? tpl.follow_ups
+            .filter((f: any) => f && typeof f.body_template === 'string' && f.body_template.trim())
+            .map((f: any) => ({
+              delay_days: Number(f.delay_days) || 3,
+              condition: f.condition === 'not_opened' ? 'not_opened' : 'no_reply',
+              subject_template: f.subject_template || null,
+              body_template: f.body_template,
+            }))
+        : [];
+      setFollowUps(embeddedFollowUps);
+      setActiveStepTab(0);
       setIsComposeOpen(true);
       setIsMaximized(true);
       setIsMinimized(false);
-      showToastMessage(`Loaded template "${tpl.name || 'Template'}" into Composer`, 'info', 4000);
+      showToastMessage(
+        embeddedFollowUps.length > 0
+          ? `Loaded "${tpl.name || 'Template'}" + ${embeddedFollowUps.length} automated follow-up steps`
+          : `Loaded template "${tpl.name || 'Template'}" into Composer`,
+        'info',
+        4200,
+      );
     } catch {
       // ignore
     }
@@ -575,19 +593,41 @@ export default function MailMerge() {
 
   const applyTemplateToComposer = (tpl: Template) => {
     const tplBody = tpl.body || DEFAULT_BODY_HTML;
+    const embeddedFollowUps: MailMergeFollowUpStep[] = Array.isArray(tpl.follow_ups)
+      ? tpl.follow_ups
+          .filter((f) => f && typeof f.body_template === 'string' && f.body_template.trim())
+          .map((f) => ({
+            delay_days: Number(f.delay_days) || 3,
+            condition: f.condition === 'not_opened' ? 'not_opened' : 'no_reply',
+            subject_template: f.subject_template || null,
+            body_template: f.body_template,
+          }))
+      : [];
+
     if (activeStepTab === 0) {
       setSubject(tpl.subject_template || '');
       setBody(tplBody);
+      if (embeddedFollowUps.length > 0) {
+        setFollowUps(embeddedFollowUps);
+      }
     } else {
       setFollowUps((prev) =>
         prev.map((it, idx) =>
-          idx === activeStepTab - 1 ? { ...it, body_template: tplBody } : it,
+          idx === activeStepTab - 1
+            ? {
+                ...it,
+                subject_template: tpl.subject_template || it.subject_template,
+                body_template: tplBody,
+              }
+            : it,
         ),
       );
     }
     setHelperDrawer('none');
     showToastMessage(
-      `Applied "${tpl.name}" to Step ${activeStepTab + 1}`,
+      activeStepTab === 0 && embeddedFollowUps.length > 0
+        ? `Loaded "${tpl.name}" + ${embeddedFollowUps.length} follow-up step${embeddedFollowUps.length > 1 ? 's' : ''}`
+        : `Applied "${tpl.name}" to Step ${activeStepTab + 1}`,
       'success',
       3500,
     );
@@ -819,9 +859,11 @@ export default function MailMerge() {
 
   const activeEditorBody = activeFollowUp ? activeFollowUp.body_template : body;
   const activePreviewSubject = activeFollowUp
-    ? subject.trim().toLowerCase().startsWith('re:')
-      ? subject
-      : `Re: ${subject || '(No subject)'}`
+    ? activeFollowUp.subject_template && activeFollowUp.subject_template.trim()
+      ? activeFollowUp.subject_template.trim()
+      : subject.trim().toLowerCase().startsWith('re:')
+        ? subject
+        : `Re: ${subject || '(No subject)'}`
     : subject || '(No subject)';
 
   const handleActiveBodyChange = useCallback(
@@ -3359,12 +3401,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             <div className="flex items-center gap-1 shrink-0">
                               {[
                                 'All',
-                                'Startup Outreach',
-                                'Speaker & Jury',
-                                'Alumni Approach',
-                                'Associations & EAD',
-                                'VC & Sponsorship',
-                                'Follow-Up Sequences',
+                                'CnA (Competitions & Associations)',
+                                'SnA (Startups & Alumni Relations)',
+                                'Events',
                               ].map((cat) => (
                                 <button
                                   key={cat}
@@ -3382,28 +3421,39 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto pr-1">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pr-1">
                             {reusableTemplates
                               .filter(
                                 (t) =>
                                   templateCatFilter === 'All' ||
-                                  (t.category || 'General') === templateCatFilter,
+                                  (t.category || 'Events') === templateCatFilter,
                               )
-                              .map((tpl) => (
-                                <button
-                                  key={tpl.id}
-                                  type="button"
-                                  onClick={() => applyTemplateToComposer(tpl)}
-                                  className="p-2 rounded-lg bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 text-left transition-colors cursor-pointer"
-                                >
-                                  <div className="text-[11px] font-semibold text-slate-900 truncate">
-                                    {tpl.name}
-                                  </div>
-                                  <div className="text-[10px] text-slate-500 truncate mt-0.5">
-                                    {tpl.category || 'General'} • {tpl.subject_template}
-                                  </div>
-                                </button>
-                              ))}
+                              .map((tpl) => {
+                                const fuCnt = Array.isArray(tpl.follow_ups)
+                                  ? tpl.follow_ups.length
+                                  : 0;
+                                return (
+                                  <button
+                                    key={tpl.id}
+                                    type="button"
+                                    onClick={() => applyTemplateToComposer(tpl)}
+                                    className="p-2 rounded-lg bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 text-left transition-colors cursor-pointer"
+                                  >
+                                    <div className="text-[11px] font-semibold text-slate-900 truncate">
+                                      {tpl.name}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 truncate mt-0.5 flex items-center gap-1">
+                                      <span>{(tpl.category || 'Events').split('(')[0].trim()}</span>
+                                      {fuCnt > 0 && (
+                                        <span className="px-1 py-0.2 rounded bg-emerald-50 text-emerald-700 font-semibold">
+                                          +{fuCnt} follow-ups
+                                        </span>
+                                      )}
+                                      <span className="truncate">• {tpl.subject_template}</span>
+                                    </div>
+                                  </button>
+                                );
+                              })}
                           </div>
                         </div>
                       )}
@@ -3558,7 +3608,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                           );
                         })}
 
-                        {followUps.length < 4 && (
+                        {followUps.length < 9 && (
                           <button
                             type="button"
                             onClick={addFollowUpStep}
@@ -3575,7 +3625,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                     {activeFollowUp ? (
                       <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 bg-blue-50/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-                        <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                        <div className="flex flex-wrap items-center gap-1.5 text-slate-700 flex-1 min-w-[260px]">
                           <span className="font-semibold text-slate-800">Auto-send</span>
                           <input
                             type="number"
@@ -3608,9 +3658,22 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             <option value="no_reply">No Reply (Recommended)</option>
                             <option value="not_opened">Not Opened</option>
                           </select>
-                          <span className="text-[11px] text-slate-500 ml-1">
-                            (Threaded as <strong className="text-slate-700">{activePreviewSubject}</strong>)
-                          </span>
+                          <input
+                            type="text"
+                            value={activeFollowUp.subject_template || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setFollowUps((prev) =>
+                                prev.map((it, idx) =>
+                                  idx === activeStepTab - 1
+                                    ? { ...it, subject_template: val }
+                                    : it,
+                                ),
+                              );
+                            }}
+                            placeholder={`Subject (default: Re: ${subject || 'Initial Subject'})`}
+                            className="flex-1 min-w-[200px] px-2.5 py-0.5 text-xs bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
+                          />
                         </div>
 
                         <div className="flex items-center gap-1 flex-wrap">

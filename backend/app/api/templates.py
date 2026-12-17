@@ -43,13 +43,14 @@ def create_template(payload: TemplateCreate, db: Session = Depends(get_db)):
         subject_template=payload.subject_template,
         body=body,
         format=fmt,
-        category=(payload.category or "General").strip() or "General",
+        category=(payload.category or "Events").strip() or "Events",
         file_path=file_path,
+        follow_ups=payload.follow_ups or [],
     )
     db.add(t)
     db.commit()
     db.refresh(t)
-    return t
+    return _hydrate_file_body(t)
 
 
 _GENERATED_MERGE_TPL_RE = re.compile(r"^Mail Merge: .* \[[0-9a-f]{8}\]$")
@@ -63,6 +64,8 @@ def _hydrate_file_body(t: Template) -> Template:
                 t.body = disk_file.read_text(encoding="utf-8")
             except Exception:
                 pass
+    if t.follow_ups is None:
+        t.follow_ups = []
     return t
 
 
@@ -106,10 +109,12 @@ def update_template(template_id: int, payload: TemplateUpdate, db: Session = Dep
     if payload.format is not None:
         t.format = _validate_format(payload.format)
     if payload.category is not None:
-        t.category = payload.category.strip() or "General"
+        t.category = payload.category.strip() or "Events"
+    if payload.follow_ups is not None:
+        t.follow_ups = payload.follow_ups
     db.commit()
     db.refresh(t)
-    return t
+    return _hydrate_file_body(t)
 
 
 @router.post("/{template_id}/duplicate", response_model=TemplateOut)
@@ -131,13 +136,14 @@ def duplicate_template(
         subject_template=src.subject_template,
         body=src.body,
         format=src.format,
-        category=src.category or "General",
+        category=src.category or "Events",
         file_path=src.file_path,
+        follow_ups=list(src.follow_ups or []),
     )
     db.add(dup)
     db.commit()
     db.refresh(dup)
-    return dup
+    return _hydrate_file_body(dup)
 
 
 @router.delete("/{template_id}", status_code=204)
@@ -154,6 +160,7 @@ def delete_template(template_id: int, db: Session = Depends(get_db)):
 def preview(
     template_id: int,
     contact_id: Optional[int] = Query(None),
+    step: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ):
     t = db.get(Template, template_id)
@@ -165,19 +172,30 @@ def preview(
             raise HTTPException(404, "contact not found")
     else:
         c = Contact(
-            email="ananya@kgplabs.in",
-            name="Ananya Sharma",
-            custom_fields={
-                "poc": "Ananya",
-                "company_name": "KGP Labs",
-                "company": "KGP Labs",
-                "role": "Co-founder",
-                "city": "Bengaluru",
-                "college": "NIT Surathkal",
-                "batch": "2018",
-                "sector": "DeepTech & AI",
-                "track": "Early-Stage Venture",
-            },
+            email="partner@firm.com",
+            name="",
+            custom_fields={},
         )
-    subject, body = render_preview(t, c)
+
+    render_target = t
+    fu_list = t.follow_ups if isinstance(t.follow_ups, list) else []
+    if step > 0:
+        idx = step - 1
+        if idx >= len(fu_list):
+            raise HTTPException(404, "follow-up step not found")
+        fu = fu_list[idx] or {}
+        fu_subj = (
+            str(fu.get("subject_template") or "").strip()
+            or f"Re: {t.subject_template}"
+        )
+        render_target = Template(
+            name=f"{t.name} (Follow-Up {step})",
+            subject_template=fu_subj,
+            body=str(fu.get("body_template") or ""),
+            format=t.format or "html",
+            category=t.category or "Events",
+            file_path="",
+        )
+
+    subject, body = render_preview(render_target, c)
     return PreviewOut(subject=subject, html=body, format=(t.format or "html"))

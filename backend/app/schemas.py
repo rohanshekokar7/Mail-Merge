@@ -45,13 +45,21 @@ class ContactOut(ORMBase):
 
 
 # Template
+class TemplateFollowUpItem(BaseModel):
+    delay_days: int = 3
+    condition: str = "no_reply"
+    subject_template: Optional[str] = None
+    body_template: str
+
+
 class TemplateCreate(BaseModel):
     name: str
     subject_template: str
     body: Optional[str] = None
     format: str = "html"
-    category: str = "General"
+    category: str = "Events"
     file_path: Optional[str] = None
+    follow_ups: list[dict[str, Any]] = []
 
 
 class TemplateUpdate(BaseModel):
@@ -60,6 +68,7 @@ class TemplateUpdate(BaseModel):
     body: Optional[str] = None
     format: Optional[str] = None
     category: Optional[str] = None
+    follow_ups: Optional[list[dict[str, Any]]] = None
 
 
 class TemplateOut(ORMBase):
@@ -69,7 +78,8 @@ class TemplateOut(ORMBase):
     subject_template: str
     body: Optional[str] = None
     format: str = "html"
-    category: str = "General"
+    category: str = "Events"
+    follow_ups: Optional[list[dict[str, Any]]] = []
 
 
 # Campaign

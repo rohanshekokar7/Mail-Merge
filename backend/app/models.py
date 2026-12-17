@@ -99,6 +99,7 @@ class Template(Base):
     body: Mapped[Optional[str]] = mapped_column(Text)
     format: Mapped[str] = mapped_column(String(16), nullable=False, default="html")
     category: Mapped[str] = mapped_column(String(64), nullable=False, default="General")
+    follow_ups: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON, default=list)
 
 
 class UserRole(str, enum.Enum):

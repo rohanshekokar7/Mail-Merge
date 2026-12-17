@@ -18,6 +18,7 @@ import type {
   MailMergePreviewRequest,
   MailMergePreviewResponse,
   MailMergeTestRequest,
+  MailMergeFollowUpStep,
   MailMergeExecuteRequest,
   MailMergeExecuteResponse,
   MailMergeStatusResponse,
@@ -145,6 +146,7 @@ export const createTemplate = (body: {
   format?: 'html' | 'plaintext';
   category?: string;
   file_path?: string;
+  follow_ups?: MailMergeFollowUpStep[];
 }) => http.post<Template>('/api/templates', body).then((r) => r.data);
 
 export const updateTemplate = (
@@ -155,6 +157,7 @@ export const updateTemplate = (
     body?: string;
     format?: 'html' | 'plaintext';
     category?: string;
+    follow_ups?: MailMergeFollowUpStep[];
   },
 ) => http.patch<Template>(`/api/templates/${id}`, body).then((r) => r.data);
 
@@ -166,10 +169,10 @@ export const duplicateTemplate = (id: number, body: { name?: string }) =>
     .post<Template>(`/api/templates/${id}/duplicate`, body)
     .then((r) => r.data);
 
-export const previewTemplate = (id: number, contact_id?: number) =>
+export const previewTemplate = (id: number, contact_id?: number, step = 0) =>
   http
     .get<TemplatePreview>(`/api/templates/${id}/preview`, {
-      params: { contact_id },
+      params: { contact_id, step },
     })
     .then((r) => r.data);
 

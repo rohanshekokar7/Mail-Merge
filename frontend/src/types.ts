@@ -49,6 +49,7 @@ export interface Template {
   body?: string | null;
   format: TemplateFormat;
   category?: string;
+  follow_ups?: MailMergeFollowUpStep[];
   created_at?: string;
 }
 
