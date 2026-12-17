@@ -27,6 +27,10 @@ import type {
   AdminStats,
   AdminUserItem,
   AdminMailMergeAuditItem,
+  AdminCampaignDetailResponse,
+  AdminSendsResponse,
+  AdminSendDetailResponse,
+  AdminActivityResponse,
   VerifyRecipientsResponse,
   SpamAnalysisResponse,
   GoogleSheetImportResponse,
@@ -73,6 +77,7 @@ export const getAnalytics = (params: AnalyticsFilterParams = {}) =>
         date_from: params.date_from || undefined,
         date_to: params.date_to || undefined,
         campaign_id: params.campaign_id || undefined,
+        user_id: params.user_id || undefined,
         status: params.status || undefined,
         stage: params.stage || undefined,
         delivery_status: params.delivery_status || undefined,
@@ -507,8 +512,15 @@ export const updateMyProfile = (body: {
 export const getAdminStats = () =>
   http.get<AdminStats>('/api/admin/stats').then((r) => r.data);
 
-export const listAdminUsers = () =>
-  http.get<AdminUserItem[]>('/api/admin/users').then((r) => r.data);
+export const listAdminUsers = (params?: {
+  role?: string;
+  is_active?: boolean;
+  auth_mode?: string;
+  search?: string;
+}) =>
+  http
+    .get<AdminUserItem[]>('/api/admin/users', { params })
+    .then((r) => r.data);
 
 export const createAdminUser = (body: {
   email: string;
@@ -533,9 +545,102 @@ export const updateAdminUser = (
 export const deleteAdminUser = (userId: number) =>
   http.delete<{ ok: boolean; deleted_id: number }>(`/api/admin/users/${userId}`).then((r) => r.data);
 
-export const listAllMailMerges = (limit = 100) =>
+export const listAllMailMerges = (
+  params:
+    | number
+    | {
+        user_id?: number | '';
+        status?: string;
+        engagement?: string;
+        date_from?: string;
+        date_to?: string;
+        search?: string;
+        limit?: number;
+      } = 200,
+) => {
+  const q =
+    typeof params === 'number'
+      ? { limit: params }
+      : {
+          user_id: params.user_id || undefined,
+          status: params.status || undefined,
+          engagement: params.engagement || undefined,
+          date_from: params.date_from || undefined,
+          date_to: params.date_to || undefined,
+          search: params.search || undefined,
+          limit: params.limit || 200,
+        };
+  return http
+    .get<AdminMailMergeAuditItem[]>('/api/admin/merges', { params: q })
+    .then((r) => r.data);
+};
+
+export const getAdminCampaignDetail = (campaignId: number) =>
   http
-    .get<AdminMailMergeAuditItem[]>('/api/admin/merges', { params: { limit } })
+    .get<AdminCampaignDetailResponse>(`/api/admin/campaigns/${campaignId}/detail`)
+    .then((r) => r.data);
+
+export const listAdminSends = (params: {
+  user_id?: number | '';
+  campaign_id?: number | '';
+  status?: string;
+  engagement?: string;
+  step_order?: number | '';
+  stage?: string;
+  date_from?: string;
+  date_to?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}) =>
+  http
+    .get<AdminSendsResponse>('/api/admin/sends', {
+      params: {
+        user_id: params.user_id || undefined,
+        campaign_id: params.campaign_id || undefined,
+        status: params.status || undefined,
+        engagement: params.engagement || undefined,
+        step_order: params.step_order !== '' && params.step_order !== undefined ? params.step_order : undefined,
+        stage: params.stage || undefined,
+        date_from: params.date_from || undefined,
+        date_to: params.date_to || undefined,
+        search: params.search || undefined,
+        page: params.page || 1,
+        limit: params.limit || 50,
+      },
+    })
+    .then((r) => r.data);
+
+export const getAdminSendDetail = (sendId: number) =>
+  http
+    .get<AdminSendDetailResponse>(`/api/admin/sends/${sendId}`)
+    .then((r) => r.data);
+
+export const listAdminActivity = (params: {
+  user_id?: number | '';
+  campaign_id?: number | '';
+  event_type?: string;
+  stage?: string;
+  date_from?: string;
+  date_to?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}) =>
+  http
+    .get<AdminActivityResponse>('/api/admin/activity', {
+      params: {
+        user_id: params.user_id || undefined,
+        campaign_id: params.campaign_id || undefined,
+        event_type: params.event_type || undefined,
+        stage: params.stage || undefined,
+        date_from: params.date_from || undefined,
+        date_to: params.date_to || undefined,
+        search: params.search || undefined,
+        page: params.page || 1,
+        limit: params.limit || 60,
+      },
+    })
     .then((r) => r.data);
 
 // Semantic RAG Workspace Search

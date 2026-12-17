@@ -95,6 +95,7 @@ def analytics(
     date_from: Optional[str] = Query(None, description="Start date YYYY-MM-DD"),
     date_to: Optional[str] = Query(None, description="End date YYYY-MM-DD"),
     campaign_id: Optional[int] = Query(None),
+    user_id: Optional[int] = Query(None, description="Filter analytics by team member user_id"),
     status: Optional[CampaignStatus] = Query(None),
     stage: Optional[ContactStage] = Query(None),
     delivery_status: Optional[SendStatus] = Query(None),
@@ -110,6 +111,7 @@ def analytics(
             "date_from": date_from,
             "date_to": date_to,
             "campaign_id": campaign_id,
+            "user_id": user_id,
             "status": status.value if status else None,
             "stage": stage.value if stage else None,
             "delivery_status": delivery_status.value if delivery_status else None,
@@ -137,8 +139,12 @@ def analytics(
 
     # Filter options for dropdowns (unfiltered global options)
     all_campaigns = db.execute(
-        select(Campaign.id, Campaign.name, Campaign.status)
+        select(Campaign.id, Campaign.name, Campaign.status, Campaign.user_id)
         .order_by(Campaign.created_at.desc())
+    ).all()
+    all_users = db.execute(
+        select(User.id, User.name, User.email, User.role)
+        .order_by(User.name.asc())
     ).all()
     all_sources = sorted(
         s
@@ -150,6 +156,8 @@ def analytics(
 
     # Helper to apply common joins & filters on ScheduledSend -> Enrollment -> Campaign + Contact
     def _apply_send_filters(stmt, apply_date: bool = True):
+        if user_id is not None:
+            stmt = stmt.where(Campaign.user_id == user_id)
         if campaign_id is not None:
             stmt = stmt.where(Campaign.id == campaign_id)
         if status is not None:
@@ -231,6 +239,8 @@ def analytics(
 
     # 2. Event KPIs (opens, clicks, replies, bounces) under the exact same filters
     def _apply_event_filters(stmt):
+        if user_id is not None:
+            stmt = stmt.where(Campaign.user_id == user_id)
         if campaign_id is not None:
             stmt = stmt.where(Campaign.id == campaign_id)
         if status is not None:
@@ -285,13 +295,15 @@ def analytics(
 
     # 3. Contact Stage Breakdown (filtered)
     contact_stage_q = select(Contact.stage, func.count(distinct(Contact.id))).select_from(Contact)
-    if campaign_id is not None or status is not None or delivery_status is not None:
+    if campaign_id is not None or user_id is not None or status is not None or delivery_status is not None:
         contact_stage_q = (
             contact_stage_q
             .join(Enrollment, Enrollment.contact_id == Contact.id)
             .join(Campaign, Enrollment.campaign_id == Campaign.id)
             .outerjoin(ScheduledSend, ScheduledSend.enrollment_id == Enrollment.id)
         )
+        if user_id is not None:
+            contact_stage_q = contact_stage_q.where(Campaign.user_id == user_id)
         if campaign_id is not None:
             contact_stage_q = contact_stage_q.where(Campaign.id == campaign_id)
         if status is not None:
@@ -320,6 +332,8 @@ def analytics(
         .join(Contact, Enrollment.contact_id == Contact.id)
         .outerjoin(ScheduledSend, ScheduledSend.enrollment_id == Enrollment.id)
     )
+    if user_id is not None:
+        enr_stage_q = enr_stage_q.where(Campaign.user_id == user_id)
     if campaign_id is not None:
         enr_stage_q = enr_stage_q.where(Campaign.id == campaign_id)
     if status is not None:
@@ -425,6 +439,8 @@ def analytics(
 
     # 6. Per-Campaign Filtered Performance Table
     camp_q = select(Campaign, User).outerjoin(User, Campaign.user_id == User.id)
+    if user_id is not None:
+        camp_q = camp_q.where(Campaign.user_id == user_id)
     if campaign_id is not None:
         camp_q = camp_q.where(Campaign.id == campaign_id)
     if status is not None:
@@ -531,10 +547,59 @@ def analytics(
     total_contacts_global = int(db.scalar(select(func.count(Contact.id))) or 0)
     total_campaigns_global = int(db.scalar(select(func.count(Campaign.id))) or 0)
 
+    # 8. Per-Member Performance Breakdown (aggregated from matched campaigns)
+    member_agg: dict[str, dict] = {}
+    for cid, cname, cst, cuid in all_campaigns:
+        pass
+    for u_id, u_name, u_email, u_role in all_users:
+        if user_id is not None and u_id != user_id:
+            continue
+        member_agg[str(u_id)] = {
+            "user_id": u_id,
+            "name": u_name,
+            "email": u_email,
+            "role": u_role.value if hasattr(u_role, "value") else str(u_role),
+            "campaigns": 0,
+            "enrolled": 0,
+            "sent": 0,
+            "pending": 0,
+            "failed": 0,
+            "opens": 0,
+            "clicks": 0,
+            "replies": 0,
+            "open_rate": 0.0,
+            "click_rate": 0.0,
+            "reply_rate": 0.0,
+        }
+    for cb in campaigns_breakdown:
+        owner_em = (cb.get("owner_email") or "").lower()
+        target_key = None
+        for k, mv in member_agg.items():
+            if mv["email"].lower() == owner_em:
+                target_key = k
+                break
+        if target_key:
+            mv = member_agg[target_key]
+            mv["campaigns"] += 1
+            mv["enrolled"] += cb["enrolled"]
+            mv["sent"] += cb["sent"]
+            mv["pending"] += cb["pending"]
+            mv["failed"] += cb["failed"]
+            mv["opens"] += cb["opens"]
+            mv["clicks"] += cb["clicks"]
+            mv["replies"] += cb["replies"]
+    members_breakdown = []
+    for mv in member_agg.values():
+        mv["open_rate"] = _pct(mv["opens"], mv["sent"])
+        mv["click_rate"] = _pct(mv["clicks"], mv["sent"])
+        mv["reply_rate"] = _pct(mv["replies"], mv["sent"])
+        members_breakdown.append(mv)
+    members_breakdown.sort(key=lambda x: (x["sent"], x["campaigns"]), reverse=True)
+
     payload_out = {
         "kpis": {
-            "total_campaigns": matched_campaigns if (campaign_id or status or like_expr) else total_campaigns_global,
-            "total_contacts": matched_contacts if (campaign_id or stage or source or like_expr) else total_contacts_global,
+            "total_campaigns": matched_campaigns if (campaign_id or user_id or status or like_expr) else total_campaigns_global,
+            "total_contacts": matched_contacts if (campaign_id or user_id or stage or source or like_expr) else total_contacts_global,
             "total_sends": total_sends,
             "sent_count": sent_count,
             "pending_count": pending_count,
@@ -559,6 +624,7 @@ def analytics(
         "recipient_stage_counts": recipient_stage_counts,
         "daily_series": daily_series,
         "campaigns_breakdown": campaigns_breakdown,
+        "members_breakdown": members_breakdown,
         "recent_activity": recent_activity,
         "filter_options": {
             "campaigns": [
@@ -566,8 +632,18 @@ def analytics(
                     "id": cid,
                     "name": cname,
                     "status": cst.value if hasattr(cst, "value") else str(cst),
+                    "user_id": cuid,
                 }
-                for cid, cname, cst in all_campaigns
+                for cid, cname, cst, cuid in all_campaigns
+            ],
+            "users": [
+                {
+                    "id": u_id,
+                    "name": u_name,
+                    "email": u_email,
+                    "role": u_role.value if hasattr(u_role, "value") else str(u_role),
+                }
+                for u_id, u_name, u_email, u_role in all_users
             ],
             "sources": all_sources,
         },
