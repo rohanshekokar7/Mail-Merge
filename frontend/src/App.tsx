@@ -3,7 +3,27 @@ import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import Sidebar from './components/Sidebar';
 import { useAuth } from './context/AuthContext';
-import { listCampaigns, listContacts } from './api';
+import { semanticWorkspaceSearch } from './api';
+import type { SemanticEntityType, SemanticSearchResultItem } from './types';
+
+const ENTITY_FILTER_TABS: Array<{ key: 'all' | SemanticEntityType; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'template', label: 'Templates' },
+  { key: 'campaign', label: 'Campaigns' },
+  { key: 'reply', label: 'Replies' },
+  { key: 'contact', label: 'Contacts' },
+  { key: 'draft', label: 'Drafts' },
+  { key: 'sent_mail', label: 'Sent Mails' },
+];
+
+const ENTITY_TYPE_STYLE: Record<SemanticEntityType, string> = {
+  template: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  campaign: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  reply: 'bg-amber-50 text-amber-800 border-amber-200',
+  contact: 'bg-blue-50 text-[#0b57d0] border-blue-200',
+  draft: 'bg-rose-50 text-rose-700 border-rose-200',
+  sent_mail: 'bg-slate-100 text-slate-700 border-slate-200',
+};
 
 export default function App() {
   const { user, logout } = useAuth();
@@ -15,18 +35,30 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [globalQuery, setGlobalQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
+  const [entityTypeFilter, setEntityTypeFilter] = useState<'all' | SemanticEntityType>('all');
 
   const menuRef = useRef<HTMLDivElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
+  const mobileSearchWrapRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setDebouncedQuery(globalQuery.trim());
+    }, 160);
+    return () => window.clearTimeout(t);
+  }, [globalQuery]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setProfileMenuOpen(false);
       }
-      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+      const insideDesktop = searchWrapRef.current?.contains(e.target as Node);
+      const insideMobile = mobileSearchWrapRef.current?.contains(e.target as Node);
+      if (!insideDesktop && !insideMobile) {
         setSearchFocused(false);
       }
     };
@@ -55,35 +87,188 @@ export default function App() {
   }, [location.pathname, location.search]);
 
   const trimmedQuery = globalQuery.trim();
+  const effectiveSearchQuery = debouncedQuery || trimmedQuery;
 
-  const { data: campaigns } = useQuery({
-    queryKey: ['campaigns'],
-    queryFn: listCampaigns,
-    staleTime: 15000,
+  const {
+    data: ragData,
+    isFetching: isSearchingRag,
+    refetch: refetchRagSearch,
+  } = useQuery({
+    queryKey: ['semantic-rag-search', effectiveSearchQuery],
+    queryFn: () => semanticWorkspaceSearch({ q: effectiveSearchQuery, limit: 30 }),
+    enabled: effectiveSearchQuery.length >= 2 && (searchFocused || mobileSearchOpen),
+    staleTime: 8000,
   });
 
-  const { data: matchedContactsData } = useQuery({
-    queryKey: ['global-search-contacts', trimmedQuery],
-    queryFn: () => listContacts({ search: trimmedQuery, limit: 5 }),
-    enabled: trimmedQuery.length >= 2 && searchFocused,
-    staleTime: 10000,
-  });
+  const filteredResults = useMemo(() => {
+    const all = ragData?.results || [];
+    if (entityTypeFilter === 'all') return all;
+    return all.filter((item) => item.entity_type === entityTypeFilter);
+  }, [ragData?.results, entityTypeFilter]);
 
-  const matchedCampaigns = useMemo(() => {
-    if (!trimmedQuery || !campaigns) return [];
-    const low = trimmedQuery.toLowerCase();
-    return campaigns.filter((c) => c.name.toLowerCase().includes(low)).slice(0, 5);
-  }, [campaigns, trimmedQuery]);
-
-  const matchedContacts = matchedContactsData?.items || [];
+  const handleSelectResult = (item: SemanticSearchResultItem) => {
+    setSearchFocused(false);
+    setMobileSearchOpen(false);
+    navigate(item.route);
+  };
 
   const handleGlobalSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!trimmedQuery) return;
-    setSearchFocused(false);
-    setMobileSearchOpen(false);
-    navigate(`/?q=${encodeURIComponent(trimmedQuery)}`);
+    if (!trimmedQuery) {
+      searchInputRef.current?.focus();
+      return;
+    }
+    setDebouncedQuery(trimmedQuery);
+    setSearchFocused(true);
+    refetchRagSearch();
   };
+
+  const renderRagResultsPanel = () => (
+    <div className="bg-white rounded-2xl shadow-elevated border border-slate-200/95 overflow-hidden z-50 animate-scale-in">
+      {/* RAG Grounded Insight Header */}
+      <div className="px-3.5 py-2.5 bg-gradient-to-r from-slate-900 to-slate-800 text-white space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+              Semantic RAG Retrieval
+            </span>
+          </div>
+          {isSearchingRag ? (
+            <span className="text-[11px] text-blue-200">Retrieving context...</span>
+          ) : (
+            <span className="text-[11px] text-slate-300 tabular-nums">
+              {ragData?.total_matches ?? 0} match{(ragData?.total_matches ?? 0) === 1 ? '' : 'es'}
+            </span>
+          )}
+        </div>
+        {ragData?.rag_summary && (
+          <p className="text-[11px] text-slate-200 leading-relaxed">{ragData.rag_summary}</p>
+        )}
+        {ragData?.expanded_concepts && ragData.expanded_concepts.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+            <span className="text-[10px] text-slate-400 uppercase font-semibold">Intent:</span>
+            {ragData.expanded_concepts.map((concept) => (
+              <span
+                key={concept}
+                className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/15 text-blue-100 border border-white/15"
+              >
+                {concept}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Entity Type Filter Tabs */}
+      <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200/80 flex items-center gap-1 overflow-x-auto">
+        {ENTITY_FILTER_TABS.map((tab) => {
+          const cnt =
+            tab.key === 'all'
+              ? ragData?.results?.length ?? 0
+              : ragData?.counts_by_type?.[tab.key] ?? 0;
+          if (tab.key !== 'all' && cnt === 0) return null;
+          const active = entityTypeFilter === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setEntityTypeFilter(tab.key)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer shrink-0 flex items-center gap-1 ${
+                active
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span
+                className={`text-[10px] px-1 rounded tabular-nums ${
+                  active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                {cnt}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Ranked Semantic Results List */}
+      <div className="max-h-[62dvh] sm:max-h-96 overflow-y-auto divide-y divide-slate-100">
+        {isSearchingRag && !ragData ? (
+          <div className="p-6 text-xs text-slate-500 text-center">
+            Searching across templates, campaigns, contacts, replies, and sent mails...
+          </div>
+        ) : filteredResults.length === 0 ? (
+          <div className="p-6 text-center space-y-1.5">
+            <div className="text-xs font-semibold text-slate-700">
+              No semantic matches found for &ldquo;{trimmedQuery}&rdquo;
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Try concepts like &ldquo;investor pitch&rdquo;, &ldquo;podcast&rdquo;, &ldquo;GES technology speaker&rdquo;, &ldquo;alumni&rdquo;, &ldquo;boot camp mentor&rdquo;, or a contact/company name.
+            </p>
+          </div>
+        ) : (
+          filteredResults.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSelectResult(item)}
+              className="w-full px-3.5 py-2.5 hover:bg-blue-50/50 text-left transition-colors cursor-pointer block group"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border shrink-0 ${
+                        ENTITY_TYPE_STYLE[item.entity_type] || 'bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-900 group-hover:text-[#0b57d0] truncate">
+                      {item.title}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate mt-0.5">{item.subtitle}</div>
+                </div>
+
+                <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-bold tabular-nums shrink-0">
+                  {item.match_pct}% match
+                </span>
+              </div>
+
+              {item.snippet && item.snippet !== item.subtitle && (
+                <p className="text-[11px] text-slate-600 mt-1 line-clamp-2 leading-relaxed bg-slate-50/80 px-2.5 py-1 rounded-lg border border-slate-100">
+                  {item.snippet}
+                </p>
+              )}
+            </button>
+          ))
+        )}
+      </div>
+
+      {/* Footer action to filter current mailbox view as well */}
+      {trimmedQuery.length >= 2 && (
+        <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200/80 flex items-center justify-between text-[11px]">
+          <span className="text-slate-500">
+            Click any result to open directly
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchFocused(false);
+              setMobileSearchOpen(false);
+              navigate(`/?q=${encodeURIComponent(trimmedQuery)}`);
+            }}
+            className="font-semibold text-[#0b57d0] hover:underline cursor-pointer"
+          >
+            Filter Mail Merge list for &ldquo;{trimmedQuery}&rdquo; →
+          </button>
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="h-[100dvh] flex flex-col workspace-ambient overflow-hidden">
@@ -132,12 +317,12 @@ export default function App() {
           </button>
         </div>
 
-        {/* Center: Live Global Workspace Search (Desktop & Tablet) */}
-        <div className="flex-1 max-w-xl mx-2 hidden md:block" ref={searchWrapRef}>
+        {/* Center: Live Semantic RAG Workspace Search (Desktop & Tablet) */}
+        <div className="flex-1 max-w-2xl mx-2 hidden md:block" ref={searchWrapRef}>
           <form onSubmit={handleGlobalSearchSubmit} className="relative">
-            <div className="relative flex items-center w-full bg-[#eef3fb] hover:bg-[#e7eef9] focus-within:bg-white border border-slate-200/80 focus-within:border-[#0b57d0]/60 focus-within:shadow-glow-blue rounded-full px-4 py-2 transition-all duration-150">
+            <div className="relative flex items-center w-full bg-[#eef3fb] hover:bg-[#e7eef9] focus-within:bg-white border border-slate-200/80 focus-within:border-[#0b57d0]/60 focus-within:shadow-glow-blue rounded-full pl-3.5 pr-1.5 py-1 transition-all duration-150">
               <svg
-                className="w-4 h-4 text-slate-500 mr-2.5 shrink-0"
+                className="w-4 h-4 text-slate-500 mr-2 shrink-0"
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
@@ -152,21 +337,24 @@ export default function App() {
                 onFocus={() => setSearchFocused(true)}
                 onChange={(e) => {
                   setGlobalQuery(e.target.value);
+                  setEntityTypeFilter('all');
                   setSearchFocused(true);
                 }}
-                placeholder="Search mail merges, campaigns, or contacts..."
-                className="w-full bg-transparent text-sm text-slate-800 placeholder-slate-400 focus:outline-none"
+                placeholder="Semantic search: e.g. 'shark tank investor', 'GES tech speaker', 'podcast', contacts..."
+                className="w-full bg-transparent text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-none py-1"
               />
               {globalQuery ? (
                 <button
                   type="button"
                   onClick={() => {
                     setGlobalQuery('');
+                    setDebouncedQuery('');
+                    setEntityTypeFilter('all');
                     if (new URLSearchParams(location.search).has('q')) {
                       navigate(location.pathname);
                     }
                   }}
-                  className="text-slate-400 hover:text-slate-700 p-0.5 rounded-full cursor-pointer"
+                  className="text-slate-400 hover:text-slate-700 p-1 mr-1 rounded-full cursor-pointer"
                   aria-label="Clear search"
                 >
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -174,83 +362,22 @@ export default function App() {
                   </svg>
                 </button>
               ) : (
-                <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-400 bg-white/80 border border-slate-200 rounded">
+                <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 mr-1.5 text-[10px] font-mono font-medium text-slate-400 bg-white/80 border border-slate-200 rounded">
                   ⌘K
                 </kbd>
               )}
+
+              <button
+                type="submit"
+                className="px-3 py-1 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                Search
+              </button>
             </div>
 
-            {/* Live Global Search Results Popover */}
-            {searchFocused && trimmedQuery.length > 0 && (
-              <div className="absolute left-0 right-0 mt-2 bg-white rounded-2xl shadow-elevated border border-slate-200/90 overflow-hidden z-50 animate-scale-in">
-                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
-                  {matchedCampaigns.length > 0 && (
-                    <div className="p-2">
-                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Outreach &amp; Campaigns
-                      </div>
-                      {matchedCampaigns.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => {
-                            setSearchFocused(false);
-                            navigate(`/campaigns/${c.id}`);
-                          }}
-                          className="w-full px-2.5 py-2 rounded-lg hover:bg-slate-50 flex items-center justify-between text-left transition-colors cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-900 truncate">
-                              {c.name}
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              {c.summary?.recipients ?? 0} recipients
-                            </div>
-                          </div>
-                          <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-600 capitalize">
-                            {c.status}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {matchedContacts.length > 0 && (
-                    <div className="p-2">
-                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Contacts
-                      </div>
-                      {matchedContacts.map((ct) => (
-                        <button
-                          key={ct.id}
-                          type="button"
-                          onClick={() => {
-                            setSearchFocused(false);
-                            navigate(`/contacts/${ct.id}`);
-                          }}
-                          className="w-full px-2.5 py-2 rounded-lg hover:bg-slate-50 flex items-center justify-between text-left transition-colors cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-900 truncate">
-                              {ct.name || ct.email}
-                            </div>
-                            <div className="text-[11px] text-slate-500 truncate">{ct.email}</div>
-                          </div>
-                          <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-blue-50 text-[#0b57d0] capitalize">
-                            {ct.stage}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {matchedCampaigns.length === 0 && matchedContacts.length === 0 && (
-                    <div className="p-4 text-xs text-slate-500 text-center">
-                      Press Enter to search outreach for &ldquo;{trimmedQuery}&rdquo;
-                    </div>
-                  )}
-                </div>
-              </div>
+            {/* Live Global Semantic RAG Results Popover */}
+            {searchFocused && trimmedQuery.length >= 2 && (
+              <div className="absolute left-0 right-0 mt-2 z-50">{renderRagResultsPanel()}</div>
             )}
           </form>
         </div>
@@ -259,7 +386,10 @@ export default function App() {
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setMobileSearchOpen((v) => !v)}
+            onClick={() => {
+              setMobileSearchOpen((v) => !v);
+              setSearchFocused(true);
+            }}
             className="md:hidden p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
             aria-label="Search"
           >
@@ -352,25 +482,35 @@ export default function App() {
         </div>
       </header>
 
-      {/* Expandable Mobile Search Strip */}
+      {/* Expandable Mobile Semantic RAG Search Strip */}
       {mobileSearchOpen && (
-        <div className="md:hidden bg-white border-b border-slate-200 px-3 py-2 z-20 animate-enter">
+        <div
+          ref={mobileSearchWrapRef}
+          className="md:hidden bg-white border-b border-slate-200 px-3 py-2 z-30 relative animate-enter"
+        >
           <form onSubmit={handleGlobalSearchSubmit} className="flex items-center gap-2">
             <input
               type="search"
               value={globalQuery}
-              onChange={(e) => setGlobalQuery(e.target.value)}
-              placeholder="Search mail merges, campaigns, or contacts..."
+              onChange={(e) => {
+                setGlobalQuery(e.target.value);
+                setEntityTypeFilter('all');
+                setSearchFocused(true);
+              }}
+              placeholder="Semantic search templates, campaigns, contacts..."
               autoFocus
               className="flex-1 px-3.5 py-2 text-xs bg-[#eef3fb] border border-slate-200 rounded-full focus:bg-white focus:outline-none focus:border-[#0b57d0]"
             />
             <button
               type="submit"
-              className="px-3.5 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold"
+              className="px-3.5 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold cursor-pointer"
             >
               Search
             </button>
           </form>
+          {trimmedQuery.length >= 2 && (
+            <div className="mt-2">{renderRagResultsPanel()}</div>
+          )}
         </div>
       )}
 

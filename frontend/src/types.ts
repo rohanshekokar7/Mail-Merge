@@ -718,3 +718,35 @@ export interface AdminMailMergeAuditItem {
   replied_count?: number;
 }
 
+export type SemanticEntityType =
+  | 'template'
+  | 'campaign'
+  | 'contact'
+  | 'reply'
+  | 'draft'
+  | 'sent_mail';
+
+export interface SemanticSearchResultItem {
+  id: string;
+  entity_type: SemanticEntityType;
+  entity_id: number;
+  title: string;
+  subtitle: string;
+  snippet: string;
+  badge: string;
+  score: number;
+  match_pct: number;
+  matched_concepts: string[];
+  route: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface SemanticSearchResponse {
+  query: string;
+  rag_summary: string;
+  expanded_concepts: string[];
+  total_matches: number;
+  counts_by_type: Partial<Record<SemanticEntityType, number>>;
+  results: SemanticSearchResultItem[];
+}
+

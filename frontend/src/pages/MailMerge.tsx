@@ -20,6 +20,7 @@ import {
   getInboxReplyThread,
   sendInboxQuickReply,
   patchContact,
+  semanticWorkspaceSearch,
 } from '../api';
 import type {
   InboxReplyItem,
@@ -1607,6 +1608,31 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     activeFolder,
   );
 
+  const trimmedLocalQuery = localSearch.trim();
+  const { data: semanticLocalMatches } = useQuery({
+    queryKey: ['mailmerge-local-semantic', trimmedLocalQuery],
+    queryFn: () =>
+      semanticWorkspaceSearch({
+        q: trimmedLocalQuery,
+        types: 'campaign,reply,draft',
+        limit: 40,
+      }),
+    enabled: trimmedLocalQuery.length >= 2,
+    staleTime: 8000,
+  });
+
+  const semanticMatchedIdSets = useMemo(() => {
+    const campIds = new Set<number>();
+    const replyEvIds = new Set<number>();
+    const draftIds = new Set<number>();
+    for (const r of semanticLocalMatches?.results || []) {
+      if (r.entity_type === 'campaign') campIds.add(r.entity_id);
+      else if (r.entity_type === 'reply') replyEvIds.add(r.entity_id);
+      else if (r.entity_type === 'draft') draftIds.add(r.entity_id);
+    }
+    return { campIds, replyEvIds, draftIds };
+  }, [semanticLocalMatches?.results]);
+
   const visibleEntries = useMemo(() => {
     const base = mailboxCollections[activeFolder] || [];
     const q = localSearch.trim().toLowerCase();
@@ -1618,13 +1644,17 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       }
       if (!q) return true;
       if (entry.kind === 'campaign') {
-        return entry.campaign.name.toLowerCase().includes(q);
+        return (
+          entry.campaign.name.toLowerCase().includes(q) ||
+          semanticMatchedIdSets.campIds.has(entry.campaign.id)
+        );
       }
       if (entry.kind === 'merge_draft') {
         return (
           (entry.draft.subject || '').toLowerCase().includes(q) ||
           (entry.draft.snippet || '').toLowerCase().includes(q) ||
-          (entry.draft.source_name || '').toLowerCase().includes(q)
+          (entry.draft.source_name || '').toLowerCase().includes(q) ||
+          semanticMatchedIdSets.draftIds.has(entry.draft.id)
         );
       }
       return (
@@ -1632,7 +1662,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         (entry.reply.contact_email || '').toLowerCase().includes(q) ||
         (entry.reply.contact_name || '').toLowerCase().includes(q) ||
         (entry.reply.snippet || '').toLowerCase().includes(q) ||
-        (entry.reply.campaign_name || '').toLowerCase().includes(q)
+        (entry.reply.body_text || '').toLowerCase().includes(q) ||
+        (entry.reply.campaign_name || '').toLowerCase().includes(q) ||
+        semanticMatchedIdSets.replyEvIds.has(entry.reply.event_id)
       );
     });
   }, [
@@ -1641,6 +1673,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     localSearch,
     statusFilter,
     showCampaignStatusFilter,
+    semanticMatchedIdSets,
   ]);
 
   const isSectionLoading =

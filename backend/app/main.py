@@ -40,6 +40,7 @@ from .api import auth as auth_api
 from .api import stats as stats_api
 from .api import settings_api as settings_api_mod
 from .api import mail_merge as mail_merge_api
+from .api import search as search_api
 from .gmail.auth import connection_ok
 from .cache import cache_status
 from .task_queue import queue_status, shutdown_task_executor
@@ -213,6 +214,7 @@ app.include_router(stats_api.router)
 app.include_router(settings_api_mod.router)
 app.include_router(mail_merge_api.router)
 app.include_router(admin_api.router)
+app.include_router(search_api.router)
 
 
 class SPAStaticFiles(StaticFiles):

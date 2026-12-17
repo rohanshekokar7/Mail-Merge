@@ -35,6 +35,7 @@ import type {
   InboxThreadResponse,
   AccountMaturityStatus,
   DomainDeliverabilityHealth,
+  SemanticSearchResponse,
 } from './types';
 
 // Empty baseURL = same-origin relative paths. In dev, Vite's /api + /t
@@ -532,6 +533,22 @@ export const deleteAdminUser = (userId: number) =>
 export const listAllMailMerges = (limit = 100) =>
   http
     .get<AdminMailMergeAuditItem[]>('/api/admin/merges', { params: { limit } })
+    .then((r) => r.data);
+
+// Semantic RAG Workspace Search
+export const semanticWorkspaceSearch = (params: {
+  q: string;
+  types?: string;
+  limit?: number;
+}) =>
+  http
+    .get<SemanticSearchResponse>('/api/search/semantic', {
+      params: {
+        q: params.q,
+        types: params.types || undefined,
+        limit: params.limit || 25,
+      },
+    })
     .then((r) => r.data);
 
 
