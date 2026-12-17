@@ -15,11 +15,10 @@ from __future__ import annotations
 
 from collections import Counter
 import difflib
+import html
 import math
 import re
 from typing import Any, Optional
-
-from bs4 import BeautifulSoup
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -225,16 +224,19 @@ SEMANTIC_CONCEPTS: list[tuple[str, str, tuple[str, ...]]] = [
 ]
 
 
+_HTML_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)[^>]*>.*?</(?:script|style)>", re.IGNORECASE | re.DOTALL)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
+
+
 def _strip_html_to_text(raw: Optional[str]) -> str:
     if not raw:
         return ""
-    if "<" not in raw:
-        return re.sub(r"\s+", " ", raw).strip()
-    try:
-        txt = BeautifulSoup(raw, "html.parser").get_text(" ", strip=True)
-        return re.sub(r"\s+", " ", txt).strip()
-    except Exception:
-        return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw)).strip()
+    if "<" not in raw and "&" not in raw:
+        return _WS_RE.sub(" ", raw).strip()
+    cleaned = _HTML_SCRIPT_STYLE_RE.sub(" ", raw)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    return _WS_RE.sub(" ", html.unescape(cleaned)).strip()
 
 
 def _stem_token(tok: str) -> str:
@@ -294,7 +296,11 @@ for _cid, _clabel, _terms in SEMANTIC_CONCEPTS:
     _CONCEPT_STEM_WEIGHTS.append((_cid, _clabel, w_map))
 
 
-def _compute_concept_vector(tokens: list[str], raw_low: str) -> tuple[list[float], list[str]]:
+def _compute_concept_vector(
+    tokens: list[str],
+    raw_low: str,
+    allow_fuzzy: bool = False,
+) -> tuple[list[float], list[str]]:
     """Project token stream into L2-normalized semantic concept space."""
     if not tokens:
         return [0.0] * len(_CONCEPT_STEM_WEIGHTS), []
@@ -326,8 +332,8 @@ def _compute_concept_vector(tokens: list[str], raw_low: str) -> tuple[list[float
             w = w_map.get(tok)
             if w:
                 score += w * (1.0 + math.log1p(cnt - 1) * 0.35)
-            elif len(tok) >= 5:
-                # Typo-resilient fuzzy match against primary concept triggers
+            elif allow_fuzzy and len(tok) >= 5:
+                # Typo-resilient fuzzy match against primary concept triggers (query tokens only)
                 for trig, tw in list(w_map.items())[:10]:
                     if len(trig) >= 5 and abs(len(trig) - len(tok)) <= 2 and trig[0] == tok[0]:
                         ratio = difflib.SequenceMatcher(None, tok, trig).ratio()
@@ -665,7 +671,9 @@ def execute_semantic_rag_search(
     if not q_tokens_list:
         q_tokens_list = _WORD_RE.findall(q_low)
     q_token_set = set(q_tokens_list)
-    q_concept_vec, q_concept_labels = _compute_concept_vector(q_tokens_list, q_low)
+    q_concept_vec, q_concept_labels = _compute_concept_vector(
+        q_tokens_list, q_low, allow_fuzzy=True
+    )
     q_has_concepts = any(v > 0 for v in q_concept_vec)
     q_subword_vec = _compute_subword_vector(clean_q)
 

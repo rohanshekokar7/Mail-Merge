@@ -724,7 +724,10 @@ def get_admin_campaign_detail(
                 "enrollment_status": (
                     enr.status.value if hasattr(enr.status, "value") else str(enr.status)
                 ),
-                "current_step": enr.current_step,
+                "current_step": max(
+                    (sd["step_order"] + 1 for sd in enr_sends_out if sd["status"] == "sent"),
+                    default=0,
+                ),
                 "opens_total": enr_opens,
                 "clicks_total": enr_clicks,
                 "replies_total": enr_replies,
