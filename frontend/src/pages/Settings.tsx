@@ -372,14 +372,18 @@ export default function Settings() {
                 </h2>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                    maturity.is_fully_matured
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : 'bg-blue-50 text-[#0b57d0] border border-blue-200'
+                    maturity.is_custom_limit
+                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                      : maturity.is_fully_matured
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-blue-50 text-[#0b57d0] border border-blue-200'
                   }`}
                 >
-                  {maturity.is_fully_matured
-                    ? 'Fully Matured (300/day)'
-                    : `Day ${maturity.account_age_days} Warmup (${maturity.daily_limit}/${maturity.max_daily_limit})`}
+                  {maturity.is_custom_limit
+                    ? `Admin Assigned Limit (${maturity.daily_limit}/day)`
+                    : maturity.is_fully_matured
+                      ? 'Fully Matured (300/day)'
+                      : `Day ${maturity.account_age_days} Warmup (${maturity.daily_limit}/${maturity.max_daily_limit})`}
                 </span>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
                   09:00–18:00 IST (Mon–Fri) • Max {maturity.hourly_limit}/hr
@@ -429,10 +433,14 @@ export default function Settings() {
               </div>
             </div>
             <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
-              <div className="text-[11px] text-slate-500">Tomorrow&apos;s Limit</div>
+              <div className="text-[11px] text-slate-500">
+                {maturity.is_custom_limit ? 'Normal Matured Baseline' : "Tomorrow's Limit"}
+              </div>
               <div className="font-bold text-[#0b57d0] mt-0.5 tabular-nums">
-                {maturity.projected_tomorrow_limit} mails/day
-                {!maturity.is_fully_matured && (
+                {maturity.is_custom_limit
+                  ? `${maturity.normal_daily_limit ?? maturity.daily_limit} mails/day`
+                  : `${maturity.projected_tomorrow_limit} mails/day`}
+                {!maturity.is_custom_limit && !maturity.is_fully_matured && (
                   <span className="text-[10px] font-normal text-slate-500 ml-1">
                     (+{maturity.next_increment})
                   </span>

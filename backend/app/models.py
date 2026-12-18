@@ -132,6 +132,7 @@ class User(Base):
 
     # Account Maturing (starts at 20/day -> +10/day unused or +20/day if daily limit hit -> max 300/day)
     daily_limit: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    custom_daily_limit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     limit_last_evaluated_date: Mapped[Optional[str]] = mapped_column(String(16))
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

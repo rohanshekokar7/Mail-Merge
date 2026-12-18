@@ -11,6 +11,7 @@ import {
   listAdminSends,
   listAdminUsers,
   listAllMailMerges,
+  setAdminUserDailyLimit,
   updateAdminUser,
 } from '../api';
 import Modal from '../components/Modal';
@@ -105,6 +106,11 @@ export default function Admin() {
 
   const [resetUser, setResetUser] = useState<AdminUserItem | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
+
+  // Per-User Daily Sending Limit Override Modal
+  const [limitUser, setLimitUser] = useState<AdminUserItem | null>(null);
+  const [limitInputVal, setLimitInputVal] = useState<string>('');
+  const [limitError, setLimitError] = useState<string | null>(null);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 220);
@@ -403,6 +409,46 @@ export default function Admin() {
       queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     },
   });
+
+  const limitMutation = useMutation({
+    mutationFn: ({
+      userId,
+      custom_daily_limit,
+      reset_to_normal,
+    }: {
+      userId: number;
+      custom_daily_limit?: number | null;
+      reset_to_normal?: boolean;
+    }) => setAdminUserDailyLimit(userId, { custom_daily_limit, reset_to_normal }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-users-directory'] });
+      queryClient.invalidateQueries({ queryKey: ['account-maturity'] });
+      queryClient.invalidateQueries({ queryKey: ['mail-merge-estimate'] });
+      setLimitUser(null);
+      setLimitError(null);
+    },
+    onError: (err: any) => {
+      const d = err?.response?.data?.detail;
+      setLimitError(typeof d === 'string' ? d : 'Failed to update daily limit.');
+    },
+  });
+
+  const handleSaveCustomLimit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!limitUser) return;
+    const parsed = Number(limitInputVal);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 2000) {
+      setLimitError('Please enter a valid daily limit between 1 and 2000 mails/day.');
+      return;
+    }
+    setLimitError(null);
+    limitMutation.mutate({
+      userId: limitUser.id,
+      custom_daily_limit: Math.round(parsed),
+      reset_to_normal: false,
+    });
+  };
 
   const handleCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1804,11 +1850,50 @@ export default function Admin() {
                             )}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-center tabular-nums">
-                          <span className="font-semibold text-slate-900">
-                            {u.sent_today ?? 0}
-                          </span>
-                          <span className="text-slate-400"> / {u.daily_limit ?? 20}</span>
+                        <td className="py-2.5 px-3 text-center tabular-nums whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">
+                              {u.sent_today ?? 0}
+                            </span>
+                            <span className="text-slate-400">/ {u.daily_limit ?? 20}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLimitUser(u);
+                                setLimitInputVal(String(u.daily_limit ?? 20));
+                                setLimitError(null);
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] font-semibold text-[#0b57d0] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded cursor-pointer"
+                              title="Change daily sending limit for this user"
+                            >
+                              Set Limit
+                            </button>
+                          </div>
+                          {u.is_custom_limit ? (
+                            <div className="mt-1 flex items-center justify-center gap-1">
+                              <span className="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                                Custom (Normal: {u.normal_daily_limit ?? 20})
+                              </span>
+                              <button
+                                type="button"
+                                disabled={limitMutation.isPending}
+                                onClick={() =>
+                                  limitMutation.mutate({
+                                    userId: u.id,
+                                    reset_to_normal: true,
+                                  })
+                                }
+                                className="px-1.5 py-0.2 rounded bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                                title={`Reset back to normal matured limit (${u.normal_daily_limit ?? 20}/day)`}
+                              >
+                                Back to Normal
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              Auto-maturing
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-center font-semibold text-slate-800">
                           {u.campaigns_count}
@@ -2396,6 +2481,117 @@ export default function Admin() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* =====================================================================
+          MODAL 5: PER-USER DAILY SENDING LIMIT OVERRIDE & BACK TO NORMAL
+      ====================================================================== */}
+      <Modal
+        open={limitUser !== null}
+        onClose={() => {
+          setLimitUser(null);
+          setLimitError(null);
+        }}
+        title={
+          limitUser
+            ? `Daily Sending Limit — ${limitUser.name} (${limitUser.email})`
+            : 'Manage Daily Sending Limit'
+        }
+      >
+        {limitUser && (
+          <form onSubmit={handleSaveCustomLimit} className="space-y-3.5">
+            {limitError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {limitError}
+              </div>
+            )}
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Current Effective Daily Limit:</span>
+                <strong className="text-slate-900">
+                  {limitUser.daily_limit ?? 20} mails/day{' '}
+                  {limitUser.is_custom_limit ? '(Custom Override)' : '(Normal Auto-Maturing)'}
+                </strong>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Normal Auto-Matured Limit:</span>
+                <strong className="text-emerald-700">
+                  {limitUser.normal_daily_limit ?? 20} mails/day
+                </strong>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Sent Today:</span>
+                <strong className="text-slate-800">{limitUser.sent_today ?? 0} mails</strong>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Set Custom Daily Sending Limit (mails/day)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={2000}
+                required
+                value={limitInputVal}
+                onChange={(e) => setLimitInputVal(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0b57d0]"
+              />
+              <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                <span className="text-[11px] text-slate-500 mr-1">Quick Presets:</span>
+                {[20, 50, 100, 150, 200, 300, 500].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setLimitInputVal(String(preset))}
+                    className={`px-2 py-0.5 text-[11px] font-semibold rounded border cursor-pointer ${
+                      Number(limitInputVal) === preset
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {preset}/day
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={limitMutation.isPending}
+                onClick={() =>
+                  limitMutation.mutate({
+                    userId: limitUser.id,
+                    reset_to_normal: true,
+                  })
+                }
+                className="px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                Back to Normal ({limitUser.normal_daily_limit ?? 20}/day)
+              </button>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setLimitUser(null)}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={limitMutation.isPending}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0b57d0] hover:bg-[#0842a0] rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  {limitMutation.isPending ? 'Saving...' : 'Save Custom Limit'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

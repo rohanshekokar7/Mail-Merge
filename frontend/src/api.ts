@@ -539,8 +539,25 @@ export const updateAdminUser = (
     is_active?: boolean;
     reset_password?: string;
     sender_name?: string;
+    custom_daily_limit?: number;
+    reset_daily_limit?: boolean;
   },
 ) => http.patch<User>(`/api/admin/users/${userId}`, body).then((r) => r.data);
+
+export const setAdminUserDailyLimit = (
+  userId: number,
+  body: { custom_daily_limit?: number | null; reset_to_normal?: boolean },
+) =>
+  http
+    .post<{
+      ok: boolean;
+      user_id: number;
+      daily_limit: number;
+      normal_daily_limit: number;
+      custom_daily_limit: number | null;
+      is_custom_limit: boolean;
+    }>(`/api/admin/users/${userId}/daily-limit`, body)
+    .then((r) => r.data);
 
 export const deleteAdminUser = (userId: number) =>
   http.delete<{ ok: boolean; deleted_id: number }>(`/api/admin/users/${userId}`).then((r) => r.data);

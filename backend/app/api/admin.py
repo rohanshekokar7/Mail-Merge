@@ -79,6 +79,13 @@ class AdminUserUpdateRequest(BaseModel):
     is_active: Optional[bool] = None
     reset_password: Optional[str] = None
     sender_name: Optional[str] = None
+    custom_daily_limit: Optional[int] = None
+    reset_daily_limit: Optional[bool] = None
+
+
+class AdminUserLimitRequest(BaseModel):
+    custom_daily_limit: Optional[int] = None
+    reset_to_normal: bool = False
 
 
 @router.get("/stats")
@@ -317,7 +324,13 @@ def list_admin_users(
             )
             or 0
         )
-        d_lim = evaluate_user_maturity(db, u, commit=False)
+        normal_lim = evaluate_user_maturity(db, u, commit=False, include_override=False)
+        custom_lim = (
+            int(u.custom_daily_limit)
+            if (u.custom_daily_limit is not None and int(u.custom_daily_limit) >= 1)
+            else None
+        )
+        d_lim = custom_lim if custom_lim is not None else normal_lim
         results.append(
             {
                 "id": u.id,
@@ -333,6 +346,9 @@ def list_admin_users(
                 "smtp_password_set": has_smtp,
                 "google_connected": has_google,
                 "daily_limit": d_lim,
+                "normal_daily_limit": normal_lim,
+                "custom_daily_limit": custom_lim,
+                "is_custom_limit": custom_lim is not None,
                 "sent_today": sent_today,
                 "remaining_today": max(0, d_lim - sent_today),
                 "campaigns_count": camp_count,
@@ -423,14 +439,76 @@ def update_admin_user(
         user.hashed_password = h
         user.salt = s
 
+    if payload.reset_daily_limit:
+        user.custom_daily_limit = None
+    elif payload.custom_daily_limit is not None:
+        if payload.custom_daily_limit < 1 or payload.custom_daily_limit > 2000:
+            raise HTTPException(
+                status_code=400, detail="Daily sending limit must be between 1 and 2000 mails/day."
+            )
+        user.custom_daily_limit = int(payload.custom_daily_limit)
+
+    normal_lim = evaluate_user_maturity(db, user, commit=False, include_override=False)
     db.commit()
     db.refresh(user)
+    effective_lim = (
+        int(user.custom_daily_limit)
+        if (user.custom_daily_limit is not None and int(user.custom_daily_limit) >= 1)
+        else normal_lim
+    )
     return {
         "ok": True,
         "user_id": user.id,
         "email": user.email,
         "role": str(user.role),
         "is_active": user.is_active,
+        "daily_limit": effective_lim,
+        "normal_daily_limit": normal_lim,
+        "custom_daily_limit": user.custom_daily_limit,
+        "is_custom_limit": user.custom_daily_limit is not None,
+    }
+
+
+@router.post("/users/{user_id}/daily-limit")
+def set_admin_user_daily_limit(
+    user_id: int,
+    payload: AdminUserLimitRequest,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Set a custom daily sending limit for any member or restore their normal matured limit."""
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user.email.strip().lower() == SUPER_ADMIN_EMAIL and admin.email.strip().lower() != SUPER_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Protected system account cannot be modified.")
+
+    if payload.reset_to_normal or payload.custom_daily_limit is None:
+        user.custom_daily_limit = None
+    else:
+        lim = int(payload.custom_daily_limit)
+        if lim < 1 or lim > 2000:
+            raise HTTPException(
+                status_code=400,
+                detail="Daily sending limit must be between 1 and 2000 mails/day.",
+            )
+        user.custom_daily_limit = lim
+
+    normal_lim = evaluate_user_maturity(db, user, commit=False, include_override=False)
+    db.commit()
+    db.refresh(user)
+    effective_lim = (
+        int(user.custom_daily_limit)
+        if (user.custom_daily_limit is not None and int(user.custom_daily_limit) >= 1)
+        else normal_lim
+    )
+    return {
+        "ok": True,
+        "user_id": user.id,
+        "daily_limit": effective_lim,
+        "normal_daily_limit": normal_lim,
+        "custom_daily_limit": user.custom_daily_limit,
+        "is_custom_limit": user.custom_daily_limit is not None,
     }
 
 
@@ -809,7 +887,11 @@ def get_admin_campaign_detail(
             "name": owner.name,
             "email": owner.email,
             "sender_name": owner.sender_name or owner.name,
-            "daily_limit": owner.daily_limit,
+            "daily_limit": (
+                int(owner.custom_daily_limit)
+                if (owner.custom_daily_limit is not None and int(owner.custom_daily_limit) >= 1)
+                else owner.daily_limit
+            ),
             "google_connected": bool(owner.google_refresh_token),
         }
         if owner

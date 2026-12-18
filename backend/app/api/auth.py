@@ -85,6 +85,12 @@ class UserProfileResponse(BaseModel):
 
 
 def _serialize_user(user: User) -> dict:
+    normal_lim = int(user.daily_limit or settings.MATURITY_INITIAL_CAP)
+    custom_lim = (
+        int(user.custom_daily_limit)
+        if (user.custom_daily_limit is not None and int(user.custom_daily_limit) >= 1)
+        else None
+    )
     return {
         "id": user.id,
         "email": user.email,
@@ -97,7 +103,10 @@ def _serialize_user(user: User) -> dict:
         "smtp_username": user.smtp_username or user.email,
         "smtp_password_set": bool(user.smtp_password),
         "google_connected": bool(user.google_refresh_token),
-        "daily_limit": int(user.daily_limit or settings.MATURITY_INITIAL_CAP),
+        "daily_limit": custom_lim if custom_lim is not None else normal_lim,
+        "normal_daily_limit": normal_lim,
+        "custom_daily_limit": custom_lim,
+        "is_custom_limit": custom_lim is not None,
         "created_at": user.created_at.isoformat() if user.created_at else "",
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
     }

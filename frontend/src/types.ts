@@ -597,6 +597,9 @@ export interface MailMergeScheduleEstimate {
 
 export interface AccountMaturityStatus {
   daily_limit: number;
+  normal_daily_limit?: number;
+  custom_daily_limit?: number | null;
+  is_custom_limit?: boolean;
   initial_limit: number;
   max_daily_limit: number;
   passive_daily_increment: number;
@@ -686,6 +689,9 @@ export interface User {
   smtp_password_set: boolean;
   google_connected?: boolean;
   daily_limit?: number;
+  normal_daily_limit?: number;
+  custom_daily_limit?: number | null;
+  is_custom_limit?: boolean;
   created_at: string;
   last_login_at?: string | null;
 }

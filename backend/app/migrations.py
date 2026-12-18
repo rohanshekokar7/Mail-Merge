@@ -37,6 +37,7 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("mail_merge_drafts", "follow_ups", "TEXT"),
     ("templates", "category", "VARCHAR(64) NOT NULL DEFAULT 'General'"),
     ("templates", "follow_ups", "TEXT"),
+    ("users", "custom_daily_limit", "INTEGER"),
 ]
 
 

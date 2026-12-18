@@ -124,10 +124,14 @@ def evaluate_user_maturity(
     user: Optional[User],
     now_utc: Optional[datetime] = None,
     commit: bool = True,
+    include_override: bool = True,
 ) -> int:
     """Evaluate and advance `user.daily_limit` up to `today_local`, persisting updates.
 
-    Returns the effective daily send limit for `user` (or system cap if `user` is None).
+    Always maintains the underlying normal matured limit (`user.daily_limit`) so that
+    clearing an admin override ("Back to Normal") immediately restores the user's true
+    matured limit. When `include_override=True` (default) and `user.custom_daily_limit`
+    is set, returns the admin-assigned custom daily limit.
     """
     initial_cap = settings.MATURITY_INITIAL_CAP
     passive_inc = settings.MATURITY_PASSIVE_INCREMENT
@@ -195,6 +199,9 @@ def evaluate_user_maturity(
         else:
             db.flush()
 
+    if include_override and user.custom_daily_limit is not None and int(user.custom_daily_limit) >= 1:
+        return int(user.custom_daily_limit)
+
     return cur_limit
 
 
@@ -208,7 +215,17 @@ def get_user_maturity_status(
     now_aware = _to_aware_utc(now_utc)
     today_local = now_aware.astimezone(tz).date()
 
-    daily_limit = evaluate_user_maturity(db, user, now_utc=now_aware, commit=True)
+    normal_daily_limit = evaluate_user_maturity(
+        db, user, now_utc=now_aware, commit=True, include_override=False
+    )
+    custom_limit = (
+        int(user.custom_daily_limit)
+        if (user is not None and user.custom_daily_limit is not None and int(user.custom_daily_limit) >= 1)
+        else None
+    )
+    daily_limit = custom_limit if custom_limit is not None else normal_daily_limit
+    is_custom_limit = custom_limit is not None
+
     hourly_limit = max(1, int(settings.HOURLY_SEND_CAP))
     max_cap = settings.MATURITY_MAX_CAP
     passive_inc = settings.MATURITY_PASSIVE_INCREMENT
@@ -222,12 +239,15 @@ def get_user_maturity_status(
     remaining_this_hour = max(0, min(remaining_today, hourly_limit - sent_last_hour))
     hit_daily_limit_today = sent_today >= daily_limit
 
-    if daily_limit >= max_cap:
+    if is_custom_limit:
+        next_increment = 0
+        projected_tomorrow_limit = daily_limit
+    elif normal_daily_limit >= max_cap:
         next_increment = 0
         projected_tomorrow_limit = max_cap
     else:
-        next_increment = active_inc if hit_daily_limit_today else passive_inc
-        projected_tomorrow_limit = min(max_cap, daily_limit + next_increment)
+        next_increment = active_inc if (sent_today >= normal_daily_limit) else passive_inc
+        projected_tomorrow_limit = min(max_cap, normal_daily_limit + next_increment)
 
     if user and user.created_at:
         created_day = _to_aware_utc(user.created_at).astimezone(tz).date()
@@ -237,6 +257,9 @@ def get_user_maturity_status(
 
     return {
         "daily_limit": daily_limit,
+        "normal_daily_limit": normal_daily_limit,
+        "custom_daily_limit": custom_limit,
+        "is_custom_limit": is_custom_limit,
         "initial_limit": settings.MATURITY_INITIAL_CAP,
         "max_daily_limit": max_cap,
         "passive_daily_increment": passive_inc,
@@ -249,10 +272,10 @@ def get_user_maturity_status(
         "hit_daily_limit_today": hit_daily_limit_today,
         "next_increment": next_increment,
         "projected_tomorrow_limit": projected_tomorrow_limit,
-        "tomorrow_if_passive": min(max_cap, daily_limit + passive_inc),
-        "tomorrow_if_active": min(max_cap, daily_limit + active_inc),
-        "maturity_pct": round((daily_limit / max_cap) * 100, 1),
-        "is_fully_matured": daily_limit >= max_cap,
+        "tomorrow_if_passive": daily_limit if is_custom_limit else min(max_cap, normal_daily_limit + passive_inc),
+        "tomorrow_if_active": daily_limit if is_custom_limit else min(max_cap, normal_daily_limit + active_inc),
+        "maturity_pct": min(100.0, round((daily_limit / max_cap) * 100, 1)),
+        "is_fully_matured": normal_daily_limit >= max_cap,
         "account_age_days": account_age_days,
         "timezone": str(tz),
     }
