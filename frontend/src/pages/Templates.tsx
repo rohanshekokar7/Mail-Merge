@@ -621,7 +621,7 @@ function TemplateEditorModal({
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Events: GES Guest Speaker — Technology Track"
+              placeholder="Events: Custom Speaker or Partner Invitation"
               className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-[#0b57d0]"
             />
           </div>

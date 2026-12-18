@@ -31,19 +31,19 @@ OFFICIAL_PORTFOLIOS: list[str] = [
 ]
 
 
-def _ges_follow_ups_compact(track_phrase: str) -> list[dict[str, Any]]:
+def _ges_follow_ups() -> list[dict[str, Any]]:
     """Generalized multi-step follow-up sequence for GES Guest Speaker invitations."""
     return [
         {
             "delay_days": 3,
             "condition": "no_reply",
             "subject_template": "Gentle Reminder: Invitation to Speak at Global Entrepreneurship Summit – IIT Kharagpur",
-            "body_template": f"""<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-size: 14.5px; line-height: 1.68; color: #1e293b; max-width: 660px;">
-  <p>Hello {{{{ name | default("Sir/Ma'am") }}}},</p>
+            "body_template": """<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-size: 14.5px; line-height: 1.68; color: #1e293b; max-width: 660px;">
+  <p>Hello {{ name | default("Sir/Ma'am") }},</p>
 
-  <p>{{Greetings|Warm greetings}} from Entrepreneurship Cell, IIT Kharagpur!</p>
+  <p>{Greetings|Warm greetings} from Entrepreneurship Cell, IIT Kharagpur!</p>
 
-  <p>I hope you are doing well. We are writing to kindly follow up on our previous email regarding our invitation for you to join us as a <strong>Guest Speaker</strong> for the <strong>{track_phrase}</strong> sessions at the <strong>Global Entrepreneurship Summit (GES)</strong>, hosted by IIT Kharagpur.</p>
+  <p>I hope you are doing well. We are writing to kindly follow up on our previous email regarding our invitation for you to join us as a <strong>Guest Speaker</strong> at the <strong>Global Entrepreneurship Summit (GES)</strong>, hosted by IIT Kharagpur.</p>
 
   <p>We would be truly honored to host you at IIT Kharagpur, and we believe your presence would add immense value to the summit while inspiring thousands of students, innovators, and entrepreneurs in attendance.</p>
 
@@ -119,14 +119,14 @@ def _ges_follow_ups_compact(track_phrase: str) -> list[dict[str, Any]]:
     ]
 
 
-def _ges_initial_body(track_heading: str, domain_paragraph: str) -> str:
-    """Generalized GES Guest Speaker invitation body tailored to a specific summit track."""
-    return f"""<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-size: 14.5px; line-height: 1.68; color: #1e293b; max-width: 660px;">
-  <p>Hello {{{{ name | default("Sir/Ma'am") }}}},</p>
+def _ges_initial_body() -> str:
+    """Generalized main GES Guest Speaker Outreach invitation body."""
+    return """<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; font-size: 14.5px; line-height: 1.68; color: #1e293b; max-width: 660px;">
+  <p>Hello {{ name | default("Sir/Ma'am") }},</p>
 
   <p>Greetings from Entrepreneurship Cell, IIT Kharagpur!</p>
 
-  <p>I hope this email finds you in great spirits. On behalf of the <strong>Entrepreneurship Cell, IIT Kharagpur</strong>, we are honored to extend a formal invitation for you to join us as a distinguished <strong>Guest Speaker ({track_heading})</strong> at the <strong>Global Entrepreneurship Summit (GES)</strong>, one of the most prestigious student-run entrepreneurship summits in the country.</p>
+  <p>I hope this email finds you in great spirits. On behalf of the <strong>Entrepreneurship Cell, IIT Kharagpur</strong>, we are honored to extend a formal invitation for you to join us as a distinguished <strong>Guest Speaker</strong> at the <strong>Global Entrepreneurship Summit (GES)</strong>, one of the most prestigious student-run entrepreneurship summits in the country.</p>
 
   <p>E-Cell, IIT Kharagpur is a non-profit student-run organization dedicated to fostering the spirit of entrepreneurship among students across India. Through flagship summits, workshops, and venture-building initiatives, we nurture the entrepreneurial mindset both on campus and nationwide. Our flagship conclave, the <strong>Global Entrepreneurship Summit (GES)</strong>, brings together visionary entrepreneurs, industry leaders, investors, and students under one roof on the IIT Kharagpur campus.</p>
 
@@ -144,7 +144,7 @@ def _ges_initial_body(track_heading: str, domain_paragraph: str) -> str:
 
   <p>In addition to keynote addresses and fireside sessions, the summit features interactive workshops and conclaves in collaboration with leading organizations such as <strong>IBM, Rakuten, HDFC, and Startup India</strong>.</p>
 
-  <p>{domain_paragraph}</p>
+  <p>Your exemplary journey and insights into entrepreneurship and leadership would be invaluable to our audience, inspiring thousands of young minds to pursue high-impact innovation. We would be deeply honored to have you share your experiences and perspectives on navigating opportunities and challenges in the evolving entrepreneurial ecosystem.</p>
 
   <p>We are enthusiastic about hosting the upcoming edition in offline mode on the IIT Kharagpur campus, promising an inspiring convergence of leadership and entrepreneurial energy. Should your schedule require flexibility, we would be happy to coordinate session formats and logistics around your convenience.</p>
 
@@ -880,17 +880,14 @@ ECELL_TEMPLATES: list[dict[str, Any]] = [
         ],
     },
     {
-        "name": "Events: GES Guest Speaker — Flagship Summit Invitation (General Keynote)",
+        "name": "Events: Global Entrepreneurship Summit (GES) — Guest Speaker Invitation",
         "category": PORTFOLIO_EVENTS,
         "format": "html",
         "file_path": "",
         "subject_template": "[Entrepreneurship Cell, IIT Kharagpur]: Invitation as a Guest Speaker for Global Entrepreneurship Summit",
-        "body": _ges_initial_body(
-            "Keynote & Leadership Conclave",
-            "Your exemplary journey and leadership insights would be invaluable to our audience, inspiring thousands of young minds to pursue high-impact innovation. We would be deeply honored to have you share your experiences and perspectives on navigating opportunities and challenges in the evolving entrepreneurial ecosystem.",
-        ),
+        "body": _ges_initial_body(),
         "follow_ups": [
-            *_ges_follow_ups_compact("Keynote & Leadership Conclave"),
+            *_ges_follow_ups(),
             {
                 "delay_days": 5,
                 "condition": "no_reply",
@@ -907,77 +904,5 @@ ECELL_TEMPLATES: list[dict[str, Any]] = [
 </div>""",
             },
         ],
-    },
-    {
-        "name": "Events: GES Guest Speaker — Technology & DeepTech Track",
-        "category": PORTFOLIO_EVENTS,
-        "format": "html",
-        "file_path": "",
-        "subject_template": "[Entrepreneurship Cell, IIT Kharagpur]: Invitation as a Guest Speaker (Technology Track) for Global Entrepreneurship Summit",
-        "body": _ges_initial_body(
-            "Technology & DeepTech Conclave",
-            "Under our dedicated <strong>Technology &amp; DeepTech Track</strong>, we convene engineering pioneers, AI architects, and deep-tech leaders shaping next-generation computing and digital infrastructure. Your exemplary technological leadership and perspective on building scalable tech-first systems would be invaluable to thousands of aspiring builders and researchers at IIT Kharagpur.",
-        ),
-        "follow_ups": _ges_follow_ups_compact("Technology & DeepTech Track"),
-    },
-    {
-        "name": "Events: GES Guest Speaker — Sustainability & ClimateTech Track",
-        "category": PORTFOLIO_EVENTS,
-        "format": "html",
-        "file_path": "",
-        "subject_template": "[Entrepreneurship Cell, IIT Kharagpur]: Invitation as a Guest Speaker (Sustainability Track) for Global Entrepreneurship Summit",
-        "body": _ges_initial_body(
-            "Sustainability & Climate Innovation Track",
-            "Under our <strong>Sustainability &amp; Climate Innovation Track</strong>, GES spotlights leaders pioneering clean energy, circular manufacturing, ESG transformation, and green mobility. Your work at the intersection of sustainable impact and scalable enterprise would deeply inspire thousands of young engineers and climate-tech founders at IIT Kharagpur.",
-        ),
-        "follow_ups": _ges_follow_ups_compact("Sustainability & Climate Innovation Track"),
-    },
-    {
-        "name": "Events: GES Guest Speaker — Entrepreneurship & Founders Track",
-        "category": PORTFOLIO_EVENTS,
-        "format": "html",
-        "file_path": "",
-        "subject_template": "[Entrepreneurship Cell, IIT Kharagpur]: Invitation as a Guest Speaker (Entrepreneurship Track) for Global Entrepreneurship Summit",
-        "body": _ges_initial_body(
-            "Entrepreneurship & Venture Building Track",
-            "Under our flagship <strong>Entrepreneurship &amp; Venture Building Track</strong>, we spotlight visionary founders who have built enduring companies from zero to scale. Hearing your first-hand perspective on conviction, product-market fit, capital allocation, and resilient leadership would be transformative for thousands of aspiring founders in attendance.",
-        ),
-        "follow_ups": _ges_follow_ups_compact("Entrepreneurship & Venture Building Track"),
-    },
-    {
-        "name": "Events: GES Guest Speaker — Corporate & Industry Leadership Track",
-        "category": PORTFOLIO_EVENTS,
-        "format": "html",
-        "file_path": "",
-        "subject_template": "[Entrepreneurship Cell, IIT Kharagpur]: Invitation as a Guest Speaker (Corporate Track) for Global Entrepreneurship Summit",
-        "body": _ges_initial_body(
-            "Corporate & Enterprise Leadership Track",
-            "Under our <strong>Corporate &amp; Enterprise Leadership Track</strong>, GES brings together CXOs, Managing Directors, and institutional leaders driving large-scale transformation, enterprise innovation, and startup-corporate synergy. Your executive insights on steering organizations across changing global markets would immensely enrich our delegates.",
-        ),
-        "follow_ups": _ges_follow_ups_compact("Corporate & Enterprise Leadership Track"),
-    },
-    {
-        "name": "Events: GES Guest Speaker — Product & Consumer Innovation Track",
-        "category": PORTFOLIO_EVENTS,
-        "format": "html",
-        "file_path": "",
-        "subject_template": "[Entrepreneurship Cell, IIT Kharagpur]: Invitation as a Guest Speaker (Product Track) for Global Entrepreneurship Summit",
-        "body": _ges_initial_body(
-            "Product & Design Leadership Track",
-            "Under our dedicated <strong>Product &amp; Consumer Innovation Track</strong>, we bring together Chief Product Officers and product builders behind high-velocity digital products. Your insights on customer discovery, product strategy, user experience, and scaling product-led growth would resonate strongly with IIT Kharagpur&rsquo;s community of builders.",
-        ),
-        "follow_ups": _ges_follow_ups_compact("Product & Consumer Innovation Track"),
-    },
-    {
-        "name": "Events: GES Guest Speaker — Marketing, Brand & Growth Track",
-        "category": PORTFOLIO_EVENTS,
-        "format": "html",
-        "file_path": "",
-        "subject_template": "[Entrepreneurship Cell, IIT Kharagpur]: Invitation as a Guest Speaker (Marketing Track) for Global Entrepreneurship Summit",
-        "body": _ges_initial_body(
-            "Marketing, Brand & Growth Track",
-            "Under our <strong>Marketing, Brand &amp; Growth Track</strong>, GES convenes CMOs, brand architects, and growth leaders redefining category storytelling, consumer trust, and go-to-market execution. Your expertise in building iconic brands and high-impact growth engines would offer extraordinary takeaways for our founders and delegates.",
-        ),
-        "follow_ups": _ges_follow_ups_compact("Marketing, Brand & Growth Track"),
     },
 ]

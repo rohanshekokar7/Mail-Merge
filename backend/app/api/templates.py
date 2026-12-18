@@ -46,6 +46,7 @@ def create_template(payload: TemplateCreate, db: Session = Depends(get_db)):
         category=(payload.category or "Events").strip() or "Events",
         file_path=file_path,
         follow_ups=payload.follow_ups or [],
+        is_system=False,
     )
     db.add(t)
     db.commit()
@@ -112,6 +113,8 @@ def update_template(template_id: int, payload: TemplateUpdate, db: Session = Dep
         t.category = payload.category.strip() or "Events"
     if payload.follow_ups is not None:
         t.follow_ups = payload.follow_ups
+    # Mark user-edited templates as custom so restarts never overwrite or delete user changes
+    t.is_system = False
     db.commit()
     db.refresh(t)
     return _hydrate_file_body(t)
@@ -139,6 +142,7 @@ def duplicate_template(
         category=src.category or "Events",
         file_path=src.file_path,
         follow_ups=list(src.follow_ups or []),
+        is_system=False,
     )
     db.add(dup)
     db.commit()

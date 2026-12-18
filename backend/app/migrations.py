@@ -38,6 +38,7 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("templates", "category", "VARCHAR(64) NOT NULL DEFAULT 'General'"),
     ("templates", "follow_ups", "TEXT"),
     ("users", "custom_daily_limit", "INTEGER"),
+    ("templates", "is_system", "BOOLEAN NOT NULL DEFAULT 0"),
 ]
 
 
