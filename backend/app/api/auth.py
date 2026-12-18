@@ -435,11 +435,11 @@ def google_callback(
         err_msg = urllib.parse.quote("Google account did not return an email address.")
         return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 
-    # STRICT POLICY: Block all non-cell and non-anantbhaidav@gmail.com OAuth verifications immediately
+    # STRICT POLICY: Block all unauthorized non-cell OAuth verifications immediately
     if not is_allowed_portal_email(email):
         err_msg = urllib.parse.quote(
-            f"Access denied for {email}: Only @ecell-iitkgp.co.in cell mail IDs and {SUPER_ADMIN_EMAIL} are permitted. "
-            "Google OAuth verification is disabled for all other Gmail or external accounts."
+            f"Access denied for {email}: Only official @ecell-iitkgp.co.in cell mail IDs are permitted. "
+            "Google OAuth verification is disabled for external accounts."
         )
         return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 

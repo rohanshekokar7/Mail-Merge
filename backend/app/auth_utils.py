@@ -28,8 +28,7 @@ DEFAULT_ALLOWED_DOMAINS: frozenset[str] = frozenset({"ecell-iitkgp.co.in"})
 DEFAULT_ALLOWED_EMAILS: frozenset[str] = frozenset({SUPER_ADMIN_EMAIL})
 
 ALLOWED_EMAIL_POLICY_MSG = (
-    "Access denied: Only official @ecell-iitkgp.co.in cell mail IDs and "
-    "anantbhaidav@gmail.com are permitted to log in or connect Google OAuth."
+    "Access denied: Only official @ecell-iitkgp.co.in cell mail IDs are permitted to log in or connect Google OAuth."
 )
 
 

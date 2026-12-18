@@ -622,7 +622,7 @@ export default function Admin() {
               Admin Command Center
             </span>
             <span className="text-xs text-slate-500 font-medium">
-              Restricted to @ecell-iitkgp.co.in &amp; Super Admin
+              Restricted to @ecell-iitkgp.co.in Cell Accounts
             </span>
           </div>
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 mt-0.5">
@@ -1888,7 +1888,7 @@ export default function Admin() {
                           >
                             Reset PW
                           </button>
-                          {u.id !== 1 && u.email !== 'anantbhaidav@gmail.com' && (
+                          {u.id !== 1 && !u.is_protected_admin && (
                             <button
                               type="button"
                               onClick={() => {
@@ -2290,8 +2290,7 @@ export default function Admin() {
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono focus:outline-none focus:border-[#0b57d0]"
             />
             <p className="text-[11px] text-slate-500 mt-1">
-              Only <strong>@ecell-iitkgp.co.in</strong> cell emails (and{' '}
-              <code>anantbhaidav@gmail.com</code>) are permitted to sign in or authenticate via OAuth.
+              Only official <strong>@ecell-iitkgp.co.in</strong> cell emails are permitted to sign in or authenticate via OAuth.
             </p>
           </div>
 

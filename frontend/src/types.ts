@@ -725,6 +725,7 @@ export interface AdminStats {
 }
 
 export interface AdminUserItem extends User {
+  is_protected_admin?: boolean;
   campaigns_count: number;
   drafts_count?: number;
   sent_today?: number;

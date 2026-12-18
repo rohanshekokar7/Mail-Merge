@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func, distinct, case, or_
 from sqlalchemy.orm import Session
 
+from ..auth_utils import SUPER_ADMIN_EMAIL
 from ..cache import cache_get_json, cache_set_json, make_cache_key
 from ..db import get_db
 from ..models import (
@@ -144,6 +145,7 @@ def analytics(
     ).all()
     all_users = db.execute(
         select(User.id, User.name, User.email, User.role)
+        .where(func.lower(User.email) != SUPER_ADMIN_EMAIL)
         .order_by(User.name.asc())
     ).all()
     all_sources = sorted(
