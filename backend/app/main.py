@@ -16,7 +16,12 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .logging_setup import configure_logging
+from .logging_setup import (
+    configure_logging,
+    format_request_body_for_log,
+    is_sensitive_key,
+    sanitize_payload_for_log,
+)
 
 configure_logging()
 logger = logging.getLogger("app")
@@ -138,10 +143,7 @@ async def request_logging(request: Request, call_next):
             return {"type": "http.request", "body": raw, "more_body": False}
 
         request._receive = receive  # type: ignore[attr-defined]
-        try:
-            body_preview = raw.decode("utf-8", errors="replace")[:2000]
-        except Exception:
-            body_preview = f"<{len(raw)} bytes>"
+        body_preview = format_request_body_for_log(raw, path=request.url.path)
     logger.info(
         "REQ %s %s %s body=%s", rid, request.method, request.url.path, body_preview or "-"
     )
@@ -163,14 +165,25 @@ from fastapi.responses import JSONResponse
 
 @app.exception_handler(RequestValidationError)
 async def validation_handler(request: Request, exc: RequestValidationError):
+    safe_body = sanitize_payload_for_log(getattr(exc, "body", None))
+    safe_errors = []
+    for err in exc.errors():
+        e_copy = dict(err)
+        loc = e_copy.get("loc") or ()
+        if any(is_sensitive_key(part) for part in loc):
+            if "input" in e_copy:
+                e_copy["input"] = "[REDACTED]"
+        elif "input" in e_copy:
+            e_copy["input"] = sanitize_payload_for_log(e_copy["input"])
+        safe_errors.append(e_copy)
     logger.warning(
         "422 %s %s body=%s errors=%s",
         request.method,
         request.url.path,
-        getattr(exc, "body", None),
-        exc.errors(),
+        safe_body,
+        safe_errors,
     )
-    return JSONResponse(status_code=422, content={"detail": exc.errors()})
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
 
 
 @app.get("/api/health")

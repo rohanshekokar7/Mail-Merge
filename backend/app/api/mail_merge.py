@@ -24,7 +24,7 @@ from ..db import get_db, SessionLocal
 from ..models import (
     Campaign, CampaignStep, CampaignStatus, Enrollment, EnrollmentStatus,
     ScheduledSend, SendStatus, Contact, ContactStage, RecipientStage,
-    Template, User, Event, EventType, MailMergeDraft,
+    Template, User, UserRole, Event, EventType, MailMergeDraft,
 )
 from ..gmail.send import send_email
 from ..gmail.replies import poll_replies_if_stale
@@ -45,7 +45,12 @@ from ..campaigns.spintax import (
 from ..campaigns.window import compute_safe_schedule_plan
 from ..crm.stages import set_stage
 from ..settings_store import resolve_base_url, resolve_daily_send_cap
-from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
+from ..auth_utils import (
+    get_current_user,
+    get_current_user_optional,
+    require_campaign_access,
+    resolve_user_sending_creds,
+)
 from ..cache import invalidate_analytics_cache
 from ..deliverability import verify_recipients_list, analyze_spam_risk, verify_single_email
 from ..tracking.unsubscribe import build_unsubscribe_url
@@ -671,7 +676,7 @@ class MailMergeTestRequest(BaseModel):
 def send_test_email(
     payload: MailMergeTestRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     ctx = _build_context(payload.recipient_data)
     fmt = (payload.format or "html").lower()
@@ -753,7 +758,7 @@ class MailMergeExecuteRequest(BaseModel):
 def execute_mail_merge(
     payload: MailMergeExecuteRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     if not payload.recipients:
         raise HTTPException(400, "Recipients list cannot be empty")
@@ -879,6 +884,7 @@ def execute_mail_merge(
                 custom_fields=row_cf,
                 stage=ContactStage.new,
                 source="mail_merge",
+                user_id=current_user.id,
             )
             db.add(contact)
             db.flush()
@@ -1033,7 +1039,7 @@ def execute_mail_merge(
 def estimate_mail_merge_schedule(
     count: int = 0,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     plan = compute_safe_schedule_plan(db, max(0, count), user=current_user)
     plan.pop("scheduled_slots_utc", None)
@@ -1102,13 +1108,13 @@ def _serialize_draft(d: MailMergeDraft, include_full: bool = True) -> dict[str, 
 @router.get("/drafts")
 def list_mail_merge_drafts(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
-    q = select(MailMergeDraft).order_by(MailMergeDraft.updated_at.desc())
-    if current_user is not None:
-        q = q.where(
-            (MailMergeDraft.user_id == current_user.id) | (MailMergeDraft.user_id.is_(None))
-        )
+    q = (
+        select(MailMergeDraft)
+        .where(MailMergeDraft.user_id == current_user.id)
+        .order_by(MailMergeDraft.updated_at.desc())
+    )
     rows = db.scalars(q).all()
     return [_serialize_draft(d, include_full=True) for d in rows]
 
@@ -1117,12 +1123,12 @@ def list_mail_merge_drafts(
 def get_mail_merge_draft(
     draft_id: int,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     d = db.get(MailMergeDraft, draft_id)
     if not d:
         raise HTTPException(404, "Draft not found")
-    if current_user and d.user_id is not None and d.user_id != current_user.id:
+    if current_user.role != UserRole.admin and d.user_id != current_user.id:
         raise HTTPException(403, "Not authorized to view this draft")
     return _serialize_draft(d, include_full=True)
 
@@ -1131,11 +1137,11 @@ def get_mail_merge_draft(
 def create_mail_merge_draft(
     payload: MailMergeDraftPayload,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     now = datetime.utcnow()
     d = MailMergeDraft(
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
         subject=payload.subject or "",
         body=payload.body or "",
         cc=(payload.cc or "").strip() or None,
@@ -1162,12 +1168,12 @@ def update_mail_merge_draft(
     draft_id: int,
     payload: MailMergeDraftPayload,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     d = db.get(MailMergeDraft, draft_id)
     if not d:
         raise HTTPException(404, "Draft not found")
-    if current_user and d.user_id is not None and d.user_id != current_user.id:
+    if current_user.role != UserRole.admin and d.user_id != current_user.id:
         raise HTTPException(403, "Not authorized to update this draft")
 
     d.subject = payload.subject or ""
@@ -1193,12 +1199,12 @@ def update_mail_merge_draft(
 def delete_mail_merge_draft(
     draft_id: int,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     d = db.get(MailMergeDraft, draft_id)
     if not d:
         raise HTTPException(404, "Draft not found")
-    if current_user and d.user_id is not None and d.user_id != current_user.id:
+    if current_user.role != UserRole.admin and d.user_id != current_user.id:
         raise HTTPException(403, "Not authorized to delete this draft")
     db.delete(d)
     db.commit()
@@ -1208,24 +1214,36 @@ def delete_mail_merge_draft(
 @router.get("/inbox")
 def list_inbox_replies(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
-    """Return received email replies for the Inbox section."""
+    """Return received email replies strictly scoped to current_user's campaigns (or all for admin)."""
     try:
         poll_replies_if_stale(db)
     except Exception:
         db.rollback()
 
-    q = (
-        select(Event, Contact, ScheduledSend, Enrollment, Campaign)
-        .join(Contact, Event.contact_id == Contact.id)
-        .outerjoin(ScheduledSend, Event.send_id == ScheduledSend.id)
-        .outerjoin(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
-        .outerjoin(Campaign, Enrollment.campaign_id == Campaign.id)
-        .where(Event.type == EventType.replied)
-        .order_by(Event.created_at.desc())
-        .limit(200)
-    )
+    if current_user.role == UserRole.admin:
+        q = (
+            select(Event, Contact, ScheduledSend, Enrollment, Campaign)
+            .join(Contact, Event.contact_id == Contact.id)
+            .outerjoin(ScheduledSend, Event.send_id == ScheduledSend.id)
+            .outerjoin(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .outerjoin(Campaign, Enrollment.campaign_id == Campaign.id)
+            .where(Event.type == EventType.replied)
+            .order_by(Event.created_at.desc())
+            .limit(200)
+        )
+    else:
+        q = (
+            select(Event, Contact, ScheduledSend, Enrollment, Campaign)
+            .join(Contact, Event.contact_id == Contact.id)
+            .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+            .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .join(Campaign, Enrollment.campaign_id == Campaign.id)
+            .where(Event.type == EventType.replied, Campaign.user_id == current_user.id)
+            .order_by(Event.created_at.desc())
+            .limit(200)
+        )
     rows = db.execute(q).all()
 
     items = []
@@ -1267,7 +1285,7 @@ def list_inbox_replies(
 def get_inbox_reply_thread(
     event_id: int,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """Return full chronological conversation thread (outbound steps, recipient replies, and quick replies)."""
     anchor_ev = db.get(Event, event_id)
@@ -1280,6 +1298,9 @@ def get_inbox_reply_thread(
     anchor_send = db.get(ScheduledSend, anchor_ev.send_id) if anchor_ev.send_id else None
     enrollment = anchor_send.enrollment if anchor_send else None
     campaign = enrollment.campaign if enrollment else None
+    if current_user.role != UserRole.admin:
+        if not campaign or campaign.user_id != current_user.id:
+            raise HTTPException(403, "Not authorized to view this reply thread")
 
     messages: list[dict[str, Any]] = []
     seen_quick_reply_ev_ids: set[int] = set()
@@ -1437,7 +1458,7 @@ def send_inbox_quick_reply(
     event_id: int,
     payload: QuickReplyRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """Send a threaded Quick Reply directly from the Unified Reply Inbox and optionally tag CRM stage."""
     anchor_ev = db.get(Event, event_id)
@@ -1448,6 +1469,10 @@ def send_inbox_quick_reply(
         raise HTTPException(404, "Contact not found")
 
     anchor_send = db.get(ScheduledSend, anchor_ev.send_id) if anchor_ev.send_id else None
+    anchor_camp = anchor_send.enrollment.campaign if (anchor_send and anchor_send.enrollment) else None
+    if current_user.role != UserRole.admin:
+        if not anchor_camp or anchor_camp.user_id != current_user.id:
+            raise HTTPException(403, "Not authorized to reply to this thread")
     ev_data = anchor_ev.data if isinstance(anchor_ev.data, dict) else {}
 
     to_addr = (ev_data.get("from") or contact.email or "").strip()
@@ -1547,10 +1572,12 @@ def send_inbox_quick_reply(
 
 
 @router.get("/{campaign_id}/status")
-def get_mail_merge_status(campaign_id: int, db: Session = Depends(get_db)):
-    campaign = db.get(Campaign, campaign_id)
-    if not campaign:
-        raise HTTPException(404, "Campaign not found")
+def get_mail_merge_status(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    campaign = require_campaign_access(db.get(Campaign, campaign_id), current_user)
 
     q = (
         select(ScheduledSend, Enrollment, Contact)

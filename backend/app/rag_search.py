@@ -22,6 +22,7 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .auth_utils import SUPER_ADMIN_EMAIL, contact_visibility_clause
 from .models import (
     Campaign,
     Contact,
@@ -418,11 +419,16 @@ def _build_corpus(
     current_user: Optional[User],
     allowed_types: set[str],
 ) -> list[dict[str, Any]]:
-    is_admin = bool(current_user and current_user.role == UserRole.admin)
-    uid = current_user.id if current_user else None
+    # Defense-in-depth: never return workspace records without an authenticated user
+    if current_user is None:
+        return []
+
+    is_admin = current_user.role == UserRole.admin
+    is_viewer_super = current_user.email.strip().lower() == SUPER_ADMIN_EMAIL
+    uid = current_user.id
     docs: list[dict[str, Any]] = []
 
-    # 1. Portfolio Templates
+    # 1. Portfolio Templates (shared across authenticated cell members)
     if "template" in allowed_types:
         tpls = db.scalars(select(Template).order_by(Template.id.asc())).all()
         for t in tpls:
@@ -454,13 +460,18 @@ def _build_corpus(
                 },
             })
 
-    # 2. Campaigns
+    # 2. Campaigns (strictly user's own campaigns unless admin)
     if "campaign" in allowed_types:
         cq = select(Campaign).order_by(Campaign.created_at.desc()).limit(250)
-        if not is_admin and uid is not None:
-            cq = cq.where((Campaign.user_id == uid) | (Campaign.user_id.is_(None)))
+        if not is_admin:
+            cq = cq.where(Campaign.user_id == uid)
         for c in db.scalars(cq).all():
-            owner_str = f"{c.user.name} {c.user.email}" if c.user else ""
+            show_owner = bool(
+                is_admin
+                and c.user
+                and (is_viewer_super or c.user.email.strip().lower() != SUPER_ADMIN_EMAIL)
+            )
+            owner_str = f"{c.user.name} {c.user.email}" if show_owner else ""
             step_texts: list[str] = []
             for st in (c.steps or [])[:4]:
                 if st.template:
@@ -475,7 +486,7 @@ def _build_corpus(
                 "entity_id": c.id,
                 "title": c.name,
                 "subtitle": f"Campaign ({st_val}) • {enr_cnt} recipients"
-                + (f" • Owner: {c.user.name}" if (is_admin and c.user) else ""),
+                + (f" • Owner: {c.user.name}" if show_owner else ""),
                 "body_text": f"{owner_str} {' '.join(step_texts)} {c.sheet_url or ''}".strip(),
                 "title_boost_text": f"{c.name} {st_val} {owner_str}",
                 "badge": st_val.capitalize(),
@@ -484,13 +495,17 @@ def _build_corpus(
                     "campaign_id": c.id,
                     "status": st_val,
                     "recipients": enr_cnt,
-                    "owner_email": c.user.email if c.user else None,
+                    "owner_email": c.user.email if show_owner else None,
                 },
             })
 
-    # 3. CRM Contacts
+    # 3. CRM Contacts (strictly contacts owned by or enrolled in current_user's campaigns unless admin)
     if "contact" in allowed_types:
-        contacts = db.scalars(select(Contact).order_by(Contact.created_at.desc()).limit(400)).all()
+        ct_q = select(Contact).order_by(Contact.created_at.desc()).limit(400)
+        vis_clause = contact_visibility_clause(current_user)
+        if vis_clause is not None:
+            ct_q = ct_q.where(vis_clause)
+        contacts = db.scalars(ct_q).all()
         for ct in contacts:
             cf = ct.custom_fields if isinstance(ct.custom_fields, dict) else {}
             cf_pairs = " ".join(
@@ -517,20 +532,30 @@ def _build_corpus(
                 },
             })
 
-    # 4. Inbox Replies
+    # 4. Inbox Replies (strictly replies on current_user's campaigns unless admin)
     if "reply" in allowed_types:
-        rq = (
-            select(Event, Contact, ScheduledSend, Enrollment, Campaign)
-            .join(Contact, Event.contact_id == Contact.id)
-            .outerjoin(ScheduledSend, Event.send_id == ScheduledSend.id)
-            .outerjoin(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
-            .outerjoin(Campaign, Enrollment.campaign_id == Campaign.id)
-            .where(Event.type == EventType.replied)
-            .order_by(Event.created_at.desc())
-            .limit(200)
-        )
-        if not is_admin and uid is not None:
-            rq = rq.where((Campaign.user_id == uid) | (Campaign.user_id.is_(None)))
+        if is_admin:
+            rq = (
+                select(Event, Contact, ScheduledSend, Enrollment, Campaign)
+                .join(Contact, Event.contact_id == Contact.id)
+                .outerjoin(ScheduledSend, Event.send_id == ScheduledSend.id)
+                .outerjoin(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .outerjoin(Campaign, Enrollment.campaign_id == Campaign.id)
+                .where(Event.type == EventType.replied)
+                .order_by(Event.created_at.desc())
+                .limit(200)
+            )
+        else:
+            rq = (
+                select(Event, Contact, ScheduledSend, Enrollment, Campaign)
+                .join(Contact, Event.contact_id == Contact.id)
+                .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+                .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+                .join(Campaign, Enrollment.campaign_id == Campaign.id)
+                .where(Event.type == EventType.replied, Campaign.user_id == uid)
+                .order_by(Event.created_at.desc())
+                .limit(200)
+            )
         for ev, ct, _send, _enr, camp in db.execute(rq).all():
             ev_data = ev.data if isinstance(ev.data, dict) else {}
             subj = str(ev_data.get("subject") or (camp.name if camp else "Reply")).strip()
@@ -554,11 +579,11 @@ def _build_corpus(
                 },
             })
 
-    # 5. Saved Mail Merge Drafts
+    # 5. Saved Mail Merge Drafts (strictly current_user's drafts unless admin)
     if "draft" in allowed_types:
         dq = select(MailMergeDraft).order_by(MailMergeDraft.updated_at.desc()).limit(120)
-        if not is_admin and uid is not None:
-            dq = dq.where((MailMergeDraft.user_id == uid) | (MailMergeDraft.user_id.is_(None)))
+        if not is_admin:
+            dq = dq.where(MailMergeDraft.user_id == uid)
         for d in db.scalars(dq).all():
             recips = d.recipients if isinstance(d.recipients, list) else []
             recip_preview = " ".join(
@@ -584,7 +609,7 @@ def _build_corpus(
                 },
             })
 
-    # 6. Individual Sent / Scheduled / Failed Mails
+    # 6. Individual Sent / Scheduled / Failed Mails (strictly current_user's campaigns unless admin)
     if "sent_mail" in allowed_types:
         sq = (
             select(ScheduledSend, Enrollment, Contact, Campaign, User)
@@ -595,13 +620,18 @@ def _build_corpus(
             .order_by(ScheduledSend.id.desc())
             .limit(300)
         )
-        if not is_admin and uid is not None:
-            sq = sq.where((Campaign.user_id == uid) | (Campaign.user_id.is_(None)))
+        if not is_admin:
+            sq = sq.where(Campaign.user_id == uid)
         for s, enr, ct, camp, usr in db.execute(sq).all():
             st_val = s.status.value if hasattr(s.status, "value") else str(s.status)
             enr_stage = enr.stage.value if hasattr(enr.stage, "value") else str(enr.stage)
             subj = s.sent_subject or camp.name
-            sender_info = f"{usr.name} {usr.email}" if usr else ""
+            show_usr = bool(
+                is_admin
+                and usr
+                and (is_viewer_super or usr.email.strip().lower() != SUPER_ADMIN_EMAIL)
+            )
+            sender_info = f"{usr.name} {usr.email}" if show_usr else ""
             route = (
                 f"/admin?tab=sends&send_id={s.id}"
                 if is_admin
@@ -613,7 +643,7 @@ def _build_corpus(
                 "entity_id": s.id,
                 "title": f"{subj} → {ct.name or ct.email}",
                 "subtitle": f"Mail ({st_val} / {enr_stage}) • {ct.email}"
-                + (f" • Sent by {usr.email}" if (is_admin and usr) else f" • {camp.name}"),
+                + (f" • Sent by {usr.email}" if show_usr else f" • {camp.name}"),
                 "body_text": f"{st_val} {enr_stage} {camp.name} {sender_info} {s.error or ''}".strip(),
                 "title_boost_text": f"{subj} {ct.name or ''} {ct.email} {st_val} {enr_stage}",
                 "badge": f"Mail: {st_val.capitalize()}",

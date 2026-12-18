@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from ..auth_utils import get_current_user_optional
+from ..auth_utils import get_current_user
 from ..db import get_db
 from ..models import User
 from ..rag_search import execute_semantic_rag_search
@@ -22,9 +22,9 @@ def semantic_workspace_search(
     ),
     limit: int = Query(25, ge=1, le=60),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
-    """Semantic RAG search across portfolio templates, campaigns, contacts, replies, drafts, and sent mails."""
+    """Authenticated Semantic RAG search strictly scoped to records visible to `current_user`."""
     parsed_types = (
         [t.strip() for t in types.split(",") if t.strip()]
         if types

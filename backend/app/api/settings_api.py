@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth_utils import get_current_user_optional, resolve_user_sending_creds
+from ..auth_utils import get_current_admin, get_current_user, resolve_user_sending_creds
 from ..db import get_db
 from ..deliverability import verify_sender_domain_dns
 from ..models import Setting, User
@@ -46,12 +46,19 @@ def _serialize(db: Session) -> dict[str, Any]:
 
 
 @router.get("")
-def list_settings(db: Session = Depends(get_db)):
+def list_settings(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     return _serialize(db)
 
 
 @router.put("")
-def update_settings(payload: dict[str, Any], db: Session = Depends(get_db)):
+def update_settings(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
     for key, value in payload.items():
         # Never let derived/read-only fields be written.
         if key in (
@@ -94,7 +101,7 @@ def check_domain_deliverability_health(
     base_url: Optional[str] = Query(None),
     dkim_selector: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     """Audit SPF, 2048-bit DKIM, DMARC (p=quarantine/reject), and HTTPS BASE_URL domain alignment."""
     creds = resolve_user_sending_creds(db, current_user)

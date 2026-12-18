@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..auth_utils import get_current_user
 from ..db import get_db
 from ..models import Template, Contact
 from ..schemas import TemplateCreate, TemplateUpdate, TemplateOut, PreviewOut
@@ -18,7 +19,11 @@ class DuplicateTemplatePayload(BaseModel):
     name: Optional[str] = None
 
 
-router = APIRouter(prefix="/api/templates", tags=["templates"])
+router = APIRouter(
+    prefix="/api/templates",
+    tags=["templates"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 def _validate_format(fmt: str) -> str:

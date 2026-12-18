@@ -81,6 +81,7 @@ class Contact(Base):
     registered_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     unsubscribed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     source: Mapped[Optional[str]] = mapped_column(String(64))
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     enrollments: Mapped[list["Enrollment"]] = relationship(back_populates="contact", cascade="all, delete-orphan")

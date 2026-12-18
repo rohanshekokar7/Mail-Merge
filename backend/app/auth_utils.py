@@ -10,12 +10,12 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException, Header, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db, SessionLocal
-from .models import User, UserRole
+from .models import Campaign, Contact, Enrollment, User, UserRole
 from .settings_store import resolve_email_creds
 
 logger = logging.getLogger("app")
@@ -173,6 +173,43 @@ def get_current_admin(current_user: User = Depends(get_current_user)) -> User:
             detail="Administrator access required.",
         )
     return current_user
+
+
+def contact_visibility_clause(user: User):
+    """SQLAlchemy WHERE predicate restricting Contact visibility to records owned/enrolled by `user`."""
+    if user.role == UserRole.admin:
+        return None
+    enrolled_contact_ids = (
+        select(Enrollment.contact_id)
+        .join(Campaign, Enrollment.campaign_id == Campaign.id)
+        .where(Campaign.user_id == user.id)
+    )
+    return or_(Contact.user_id == user.id, Contact.id.in_(enrolled_contact_ids))
+
+
+def can_user_access_contact(db: Session, contact: Contact, user: User) -> bool:
+    if user.role == UserRole.admin:
+        return True
+    if contact.user_id == user.id:
+        return True
+    hit = db.scalar(
+        select(Enrollment.id)
+        .join(Campaign, Enrollment.campaign_id == Campaign.id)
+        .where(Enrollment.contact_id == contact.id, Campaign.user_id == user.id)
+        .limit(1)
+    )
+    return hit is not None
+
+
+def require_campaign_access(campaign: Optional[Campaign], user: User) -> Campaign:
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+    if user.role != UserRole.admin and campaign.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this campaign.",
+        )
+    return campaign
 
 
 def normalize_mail_password(raw_password: Optional[str], host: Optional[str] = None) -> str:

@@ -23,8 +23,13 @@ from ..campaigns.enroll import enroll_contacts, schedule_first_step_for_unschedu
 from ..campaigns.scheduler import send_one_now, blast_pending_sends
 from ..gmail.replies import poll_replies_if_stale
 from ..gmail.sheets import sync_campaign_to_google_sheet
-from ..auth_utils import get_current_user_optional
+from ..auth_utils import (
+    contact_visibility_clause,
+    get_current_user,
+    require_campaign_access,
+)
 from ..cache import invalidate_analytics_cache
+from ..models import UserRole
 
 
 class StepsPayload(BaseModel):
@@ -43,13 +48,13 @@ router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
 def create_campaign(
     payload: CampaignCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     c = Campaign(
         name=payload.name,
         status=payload.status,
         thread_emails=payload.thread_emails,
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
     )
     db.add(c)
     db.commit()
@@ -181,26 +186,37 @@ def _serialize_campaign(c: Campaign, summary: Optional[CampaignSummaryOut] = Non
 
 
 @router.get("", response_model=list[CampaignOut])
-def list_campaigns(db: Session = Depends(get_db)):
-    campaigns = list(db.scalars(select(Campaign).order_by(Campaign.created_at.desc())).all())
+def list_campaigns(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = select(Campaign).order_by(Campaign.created_at.desc())
+    if current_user.role != UserRole.admin:
+        q = q.where(Campaign.user_id == current_user.id)
+    campaigns = list(db.scalars(q).all())
     summaries = _compute_campaign_summaries(db, [c.id for c in campaigns])
     return [_serialize_campaign(c, summaries.get(c.id)) for c in campaigns]
 
 
 @router.get("/{campaign_id}", response_model=CampaignOut)
-def get_campaign(campaign_id: int, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def get_campaign(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     summaries = _compute_campaign_summaries(db, [c.id])
     return _serialize_campaign(c, summaries.get(c.id))
 
 
 @router.patch("/{campaign_id}", response_model=CampaignOut)
-def update_campaign(campaign_id: int, payload: CampaignUpdate, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def update_campaign(
+    campaign_id: int,
+    payload: CampaignUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     if payload.name is not None:
         c.name = payload.name
     activating = (
@@ -223,11 +239,13 @@ def update_campaign(campaign_id: int, payload: CampaignUpdate, db: Session = Dep
 
 
 @router.post("/{campaign_id}/sync-sheet")
-def sync_campaign_sheet_now(campaign_id: int, db: Session = Depends(get_db)):
+def sync_campaign_sheet_now(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """Trigger immediate live writeback of Delivery Status, Seen At, and Replied into Google Sheets."""
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "campaign not found")
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     if not c.sheet_url and not c.sheet_id:
         raise HTTPException(400, "No Google Sheet is linked to this campaign.")
     res = sync_campaign_to_google_sheet(db, c, force=True)
@@ -237,10 +255,12 @@ def sync_campaign_sheet_now(campaign_id: int, db: Session = Depends(get_db)):
 
 
 @router.delete("/{campaign_id}")
-def delete_campaign(campaign_id: int, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def delete_campaign(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     db.delete(c)
     db.commit()
     invalidate_analytics_cache()
@@ -252,14 +272,18 @@ def duplicate_campaign(
     campaign_id: int,
     payload: DuplicatePayload,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    src = db.get(Campaign, campaign_id)
-    if not src:
-        raise HTTPException(404, "not found")
+    src = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     new_name = (payload.name or f"{src.name} (copy)").strip()
     if not new_name:
         raise HTTPException(400, "name cannot be empty")
-    dup = Campaign(name=new_name, status=CampaignStatus.draft, thread_emails=src.thread_emails)
+    dup = Campaign(
+        name=new_name,
+        status=CampaignStatus.draft,
+        thread_emails=src.thread_emails,
+        user_id=current_user.id,
+    )
     db.add(dup)
     db.flush()
     for s in src.steps:
@@ -284,10 +308,13 @@ def duplicate_campaign(
 
 
 @router.put("/{campaign_id}/steps", response_model=CampaignOut)
-def replace_steps(campaign_id: int, payload: StepsPayload, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def replace_steps(
+    campaign_id: int,
+    payload: StepsPayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     steps = payload.steps
     for s in steps:
         if not db.get(Template, s.template_id):
@@ -308,16 +335,25 @@ def replace_steps(campaign_id: int, payload: StepsPayload, db: Session = Depends
 
 
 @router.post("/{campaign_id}/enroll")
-def enroll(campaign_id: int, payload: EnrollRequest, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def enroll(
+    campaign_id: int,
+    payload: EnrollRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     ids: list[int] = []
+    vis = contact_visibility_clause(current_user)
     if payload.contact_ids:
-        ids = list(payload.contact_ids)
+        q_chk = select(Contact.id).where(Contact.id.in_(list(payload.contact_ids)))
+        if vis is not None:
+            q_chk = q_chk.where(vis)
+        ids = list(db.scalars(q_chk).all())
     else:
         filt = payload.filter or {}
         q = select(Contact.id).where(Contact.unsubscribed == False)  # noqa: E712
+        if vis is not None:
+            q = q.where(vis)
         stage = filt.get("stage")
         if stage:
             try:
@@ -345,9 +381,11 @@ def remove_enrollment(
     campaign_id: int,
     enrollment_id: int,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Hard-delete an enrollment along with its sends, tracking tokens, and
     related send-scoped events. Engagement history for those sends is lost."""
+    require_campaign_access(db.get(Campaign, campaign_id), current_user)
     enr = db.get(Enrollment, enrollment_id)
     if not enr or enr.campaign_id != campaign_id:
         raise HTTPException(404, "enrollment not found")
@@ -365,10 +403,13 @@ def remove_enrollment(
 
 
 @router.post("/{campaign_id}/sends/{send_id}/send-now")
-def send_now(campaign_id: int, send_id: int, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "campaign not found")
+def send_now(
+    campaign_id: int,
+    send_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    require_campaign_access(db.get(Campaign, campaign_id), current_user)
     s = db.get(ScheduledSend, send_id)
     if not s or s.enrollment.campaign_id != campaign_id:
         raise HTTPException(404, "send not found in this campaign")
@@ -387,16 +428,18 @@ def send_now(campaign_id: int, send_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{campaign_id}/sends/send-all")
-def send_all_now(campaign_id: int, db: Session = Depends(get_db)):
+def send_all_now(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """Fire every pending send for this campaign right now, spaced by jitter.
 
     Returns immediately with the queue size; sends happen in a background
     thread that uses the configured SEND_JITTER_MIN/MAX between consecutive
     sends. Business-hours window and per-tick caps are bypassed.
     """
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "campaign not found")
+    require_campaign_access(db.get(Campaign, campaign_id), current_user)
     rows = db.scalars(
         select(ScheduledSend)
         .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
@@ -414,11 +457,14 @@ def send_all_now(campaign_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{campaign_id}/sends/send-safe-batch")
-def send_safe_batch_now(campaign_id: int, limit: int = 25, db: Session = Depends(get_db)):
+def send_safe_batch_now(
+    campaign_id: int,
+    limit: int = 25,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """Safely send up to `limit` (max 25) pending emails right now with 5-12s delays."""
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "campaign not found")
+    require_campaign_access(db.get(Campaign, campaign_id), current_user)
     safe_limit = max(1, min(limit, 25))
     rows = db.scalars(
         select(ScheduledSend)
@@ -438,10 +484,13 @@ def send_safe_batch_now(campaign_id: int, limit: int = 25, db: Session = Depends
 
 
 @router.get("/{campaign_id}/upcoming")
-def upcoming(campaign_id: int, limit: int = 20, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def upcoming(
+    campaign_id: int,
+    limit: int = 20,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    require_campaign_access(db.get(Campaign, campaign_id), current_user)
     q = (
         select(ScheduledSend, Enrollment, Contact, CampaignStep, Template)
         .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
@@ -476,10 +525,9 @@ def list_recipients(
     stage: Optional[RecipientStage] = None,
     clicked: Optional[bool] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+    require_campaign_access(db.get(Campaign, campaign_id), current_user)
 
     q = (
         select(Enrollment, Contact)
@@ -541,7 +589,13 @@ def list_recipients(
 
 
 @router.get("/{campaign_id}/recipients/{enrollment_id}/timeline")
-def recipient_timeline(campaign_id: int, enrollment_id: int, db: Session = Depends(get_db)):
+def recipient_timeline(
+    campaign_id: int,
+    enrollment_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    require_campaign_access(db.get(Campaign, campaign_id), current_user)
     enr = db.get(Enrollment, enrollment_id)
     if not enr or enr.campaign_id != campaign_id:
         raise HTTPException(404, "enrollment not found in this campaign")
@@ -617,10 +671,12 @@ def recipient_timeline(campaign_id: int, enrollment_id: int, db: Session = Depen
 
 
 @router.post("/{campaign_id}/pause", response_model=CampaignOut)
-def pause(campaign_id: int, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def pause(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     c.status = CampaignStatus.paused
     db.commit()
     db.refresh(c)
@@ -628,10 +684,12 @@ def pause(campaign_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{campaign_id}/resume", response_model=CampaignOut)
-def resume(campaign_id: int, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def resume(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     was_active = c.status == CampaignStatus.active
     c.status = CampaignStatus.active
     db.commit()
@@ -642,10 +700,12 @@ def resume(campaign_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{campaign_id}/stats")
-def stats(campaign_id: int, db: Session = Depends(get_db)):
-    c = db.get(Campaign, campaign_id)
-    if not c:
-        raise HTTPException(404, "not found")
+def stats(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    require_campaign_access(db.get(Campaign, campaign_id), current_user)
 
     try:
         poll_replies_if_stale(db)

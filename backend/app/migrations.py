@@ -39,6 +39,7 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("templates", "follow_ups", "TEXT"),
     ("users", "custom_daily_limit", "INTEGER"),
     ("templates", "is_system", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("contacts", "user_id", "INTEGER"),
 ]
 
 

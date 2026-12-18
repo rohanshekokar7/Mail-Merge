@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func, distinct, case, or_
 from sqlalchemy.orm import Session
 
-from ..auth_utils import SUPER_ADMIN_EMAIL
+from ..auth_utils import SUPER_ADMIN_EMAIL, contact_visibility_clause, get_current_user
 from ..cache import cache_get_json, cache_set_json, make_cache_key
 from ..db import get_db
 from ..models import (
@@ -22,6 +22,7 @@ from ..models import (
     ScheduledSend,
     SendStatus,
     User,
+    UserRole,
 )
 
 
@@ -29,36 +30,65 @@ router = APIRouter(prefix="/api/stats", tags=["stats"])
 
 
 @router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)):
-    cache_key = "mm:cache:dashboard:summary"
+def dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    is_admin = current_user.role == UserRole.admin
+    cache_key = (
+        "mm:cache:dashboard:summary:admin"
+        if is_admin
+        else f"mm:cache:dashboard:summary:u:{current_user.id}"
+    )
     cached = cache_get_json(cache_key)
     if isinstance(cached, dict) and "stage_counts" in cached:
         return cached
 
+    vis = contact_visibility_clause(current_user)
     per_stage: dict[str, int] = {}
     for s in ContactStage:
-        per_stage[s.value] = db.scalar(
-            select(func.count(Contact.id)).where(Contact.stage == s)
-        ) or 0
+        sq = select(func.count(Contact.id)).where(Contact.stage == s)
+        if vis is not None:
+            sq = sq.where(vis)
+        per_stage[s.value] = db.scalar(sq) or 0
 
     start_today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    sends_today = db.scalar(
-        select(func.count(ScheduledSend.id)).where(
+    sends_today_q = (
+        select(func.count(ScheduledSend.id))
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .join(Campaign, Enrollment.campaign_id == Campaign.id)
+        .where(
             ScheduledSend.status == SendStatus.sent,
             ScheduledSend.sent_at >= start_today,
         )
-    ) or 0
+    )
+    if not is_admin:
+        sends_today_q = sends_today_q.where(Campaign.user_id == current_user.id)
+    sends_today = db.scalar(sends_today_q) or 0
 
     seven_days_ago = datetime.utcnow() - timedelta(days=7)
 
     def _ev(t: EventType) -> int:
-        return db.scalar(
-            select(func.count(Event.id)).where(Event.type == t, Event.created_at >= seven_days_ago)
-        ) or 0
+        eq = (
+            select(func.count(Event.id))
+            .outerjoin(ScheduledSend, Event.send_id == ScheduledSend.id)
+            .outerjoin(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .outerjoin(Campaign, Enrollment.campaign_id == Campaign.id)
+            .where(Event.type == t, Event.created_at >= seven_days_ago)
+        )
+        if not is_admin:
+            eq = eq.where(Campaign.user_id == current_user.id)
+        return db.scalar(eq) or 0
 
-    upcoming = db.scalar(
-        select(func.count(ScheduledSend.id)).where(ScheduledSend.status == SendStatus.pending)
-    ) or 0
+    upcoming_q = (
+        select(func.count(ScheduledSend.id))
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .join(Campaign, Enrollment.campaign_id == Campaign.id)
+        .where(ScheduledSend.status == SendStatus.pending)
+    )
+    if not is_admin:
+        upcoming_q = upcoming_q.where(Campaign.user_id == current_user.id)
+    upcoming = db.scalar(upcoming_q) or 0
 
     result = {
         "stage_counts": per_stage,
@@ -103,11 +133,18 @@ def analytics(
     source: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """Comprehensive analytics endpoint supporting multi-dimensional filtering."""
+    """Comprehensive analytics endpoint supporting multi-dimensional filtering and strict user scoping."""
+    is_admin = current_user.role == UserRole.admin
+    # Standard members are strictly scoped to their own outreach records
+    if not is_admin:
+        user_id = current_user.id
+
     analytics_cache_key = make_cache_key(
         "analytics",
         {
+            "viewer_role": "admin" if is_admin else f"u:{current_user.id}",
             "days": days,
             "date_from": date_from,
             "date_to": date_to,
@@ -138,22 +175,27 @@ def analytics(
     search_term = (search or "").strip()
     like_expr = f"%{search_term}%" if search_term else None
 
-    # Filter options for dropdowns (unfiltered global options)
-    all_campaigns = db.execute(
-        select(Campaign.id, Campaign.name, Campaign.status, Campaign.user_id)
-        .order_by(Campaign.created_at.desc())
-    ).all()
-    all_users = db.execute(
-        select(User.id, User.name, User.email, User.role)
-        .where(func.lower(User.email) != SUPER_ADMIN_EMAIL)
-        .order_by(User.name.asc())
-    ).all()
+    # Filter options for dropdowns (scoped to current_user unless admin)
+    camp_opts_q = select(Campaign.id, Campaign.name, Campaign.status, Campaign.user_id).order_by(
+        Campaign.created_at.desc()
+    )
+    if not is_admin:
+        camp_opts_q = camp_opts_q.where(Campaign.user_id == current_user.id)
+    all_campaigns = db.execute(camp_opts_q).all()
+
+    users_opts_q = select(User.id, User.name, User.email, User.role).where(
+        func.lower(User.email) != SUPER_ADMIN_EMAIL
+    )
+    if not is_admin:
+        users_opts_q = users_opts_q.where(User.id == current_user.id)
+    all_users = db.execute(users_opts_q.order_by(User.name.asc())).all()
+
+    src_opts_q = select(Contact.source).where(Contact.source.is_not(None))
+    vis_clause = contact_visibility_clause(current_user)
+    if vis_clause is not None:
+        src_opts_q = src_opts_q.where(vis_clause)
     all_sources = sorted(
-        s
-        for s in db.scalars(
-            select(Contact.source).where(Contact.source.is_not(None)).distinct()
-        ).all()
-        if s
+        s for s in db.scalars(src_opts_q.distinct()).all() if s
     )
 
     # Helper to apply common joins & filters on ScheduledSend -> Enrollment -> Campaign + Contact
@@ -546,8 +588,15 @@ def analytics(
         for ev, ct, cp in db.execute(recent_q).all()
     ]
 
-    total_contacts_global = int(db.scalar(select(func.count(Contact.id))) or 0)
-    total_campaigns_global = int(db.scalar(select(func.count(Campaign.id))) or 0)
+    tot_ct_q = select(func.count(Contact.id))
+    if vis_clause is not None:
+        tot_ct_q = tot_ct_q.where(vis_clause)
+    total_contacts_global = int(db.scalar(tot_ct_q) or 0)
+
+    tot_cp_q = select(func.count(Campaign.id))
+    if not is_admin:
+        tot_cp_q = tot_cp_q.where(Campaign.user_id == current_user.id)
+    total_campaigns_global = int(db.scalar(tot_cp_q) or 0)
 
     # 8. Per-Member Performance Breakdown (aggregated from matched campaigns)
     member_agg: dict[str, dict] = {}

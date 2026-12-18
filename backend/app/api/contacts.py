@@ -3,40 +3,68 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, or_, func
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from ..db import get_db
-from ..models import Contact, ContactStage, Event, EventType, Enrollment
-from ..schemas import (
-    ContactCreate, ContactUpdate, ContactOut, EventCreate, EventOut,
-    TimelineOut, EnrollmentOut,
+from ..auth_utils import (
+    can_user_access_contact,
+    contact_visibility_clause,
+    get_current_user,
 )
 from ..crm.stages import set_stage, stop_active_enrollments
+from ..db import get_db
+from ..models import Campaign, Contact, ContactStage, Enrollment, Event, User, UserRole
+from ..schemas import (
+    ContactCreate,
+    ContactOut,
+    ContactUpdate,
+    EnrollmentOut,
+    EventCreate,
+    EventOut,
+    TimelineOut,
+)
 
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
 
 
 @router.get("/sources")
-def list_sources(db: Session = Depends(get_db)):
-    rows = db.scalars(
-        select(Contact.source).where(Contact.source.is_not(None)).distinct()
-    ).all()
+def list_sources(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = select(Contact.source).where(Contact.source.is_not(None))
+    vis = contact_visibility_clause(current_user)
+    if vis is not None:
+        q = q.where(vis)
+    rows = db.scalars(q.distinct()).all()
     return sorted(s for s in rows if s)
 
 
 @router.post("", response_model=ContactOut)
-def create_contact(payload: ContactCreate, db: Session = Depends(get_db)):
-    existing = db.scalar(select(Contact).where(Contact.email == payload.email))
+def create_contact(
+    payload: ContactCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    clean_email = payload.email.strip().lower()
+    existing = db.scalar(select(Contact).where(func.lower(Contact.email) == clean_email))
     if existing:
-        raise HTTPException(409, "contact already exists")
+        if can_user_access_contact(db, existing, current_user):
+            raise HTTPException(409, "contact already exists")
+        if existing.user_id is None:
+            existing.user_id = current_user.id
+            db.commit()
+            db.refresh(existing)
+            return existing
+        raise HTTPException(409, "contact already exists in organization directory")
     c = Contact(
-        email=payload.email,
+        email=clean_email,
         name=payload.name,
         custom_fields=payload.custom_fields,
         stage=payload.stage,
         source=payload.source,
+        user_id=current_user.id,
     )
     db.add(c)
     db.commit()
@@ -54,8 +82,12 @@ def list_contacts(
     limit: int = Query(50, le=1000),
     offset: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     filters = []
+    vis = contact_visibility_clause(current_user)
+    if vis is not None:
+        filters.append(vis)
     if stage:
         filters.append(Contact.stage == stage)
     if source:
@@ -87,17 +119,26 @@ def list_contacts(
 
 
 @router.get("/{contact_id}", response_model=ContactOut)
-def get_contact(contact_id: int, db: Session = Depends(get_db)):
+def get_contact(
+    contact_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     c = db.get(Contact, contact_id)
-    if not c:
+    if not c or not can_user_access_contact(db, c, current_user):
         raise HTTPException(404, "not found")
     return c
 
 
 @router.patch("/{contact_id}", response_model=ContactOut)
-def update_contact(contact_id: int, payload: ContactUpdate, db: Session = Depends(get_db)):
+def update_contact(
+    contact_id: int,
+    payload: ContactUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     c = db.get(Contact, contact_id)
-    if not c:
+    if not c or not can_user_access_contact(db, c, current_user):
         raise HTTPException(404, "not found")
     if payload.name is not None:
         c.name = payload.name
@@ -124,19 +165,37 @@ def update_contact(contact_id: int, payload: ContactUpdate, db: Session = Depend
 
 
 @router.delete("/{contact_id}", status_code=204)
-def delete_contact(contact_id: int, db: Session = Depends(get_db)):
+def delete_contact(
+    contact_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     c = db.get(Contact, contact_id)
-    if not c:
+    if not c or not can_user_access_contact(db, c, current_user):
         raise HTTPException(404, "not found")
+    if current_user.role != UserRole.admin:
+        other_enr = db.scalar(
+            select(Enrollment.id)
+            .join(Campaign, Enrollment.campaign_id == Campaign.id)
+            .where(Enrollment.contact_id == c.id, Campaign.user_id != current_user.id)
+            .limit(1)
+        )
+        if other_enr is not None:
+            raise HTTPException(403, "Cannot delete a contact enrolled in another member's campaign.")
     db.delete(c)
     db.commit()
     return None
 
 
 @router.post("/{contact_id}/events", response_model=EventOut)
-def create_event(contact_id: int, payload: EventCreate, db: Session = Depends(get_db)):
+def create_event(
+    contact_id: int,
+    payload: EventCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     c = db.get(Contact, contact_id)
-    if not c:
+    if not c or not can_user_access_contact(db, c, current_user):
         raise HTTPException(404, "contact not found")
     ev = Event(
         contact_id=contact_id,
@@ -151,16 +210,54 @@ def create_event(contact_id: int, payload: EventCreate, db: Session = Depends(ge
 
 
 @router.get("/{contact_id}/timeline", response_model=TimelineOut)
-def timeline(contact_id: int, db: Session = Depends(get_db)):
+def timeline(
+    contact_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     c = db.get(Contact, contact_id)
-    if not c:
+    if not c or not can_user_access_contact(db, c, current_user):
         raise HTTPException(404, "not found")
-    events = db.scalars(
-        select(Event).where(Event.contact_id == contact_id).order_by(Event.created_at.desc())
-    ).all()
-    enrollments = db.scalars(
-        select(Enrollment).where(Enrollment.contact_id == contact_id)
-    ).all()
+    if current_user.role == UserRole.admin:
+        events = db.scalars(
+            select(Event).where(Event.contact_id == contact_id).order_by(Event.created_at.desc())
+        ).all()
+        enrollments = db.scalars(
+            select(Enrollment).where(Enrollment.contact_id == contact_id)
+        ).all()
+    else:
+        enrollments = db.scalars(
+            select(Enrollment)
+            .join(Campaign, Enrollment.campaign_id == Campaign.id)
+            .where(Enrollment.contact_id == contact_id, Campaign.user_id == current_user.id)
+        ).all()
+        enr_ids = [e.id for e in enrollments]
+        from ..models import ScheduledSend
+
+        own_send_ids = (
+            list(
+                db.scalars(
+                    select(ScheduledSend.id).where(ScheduledSend.enrollment_id.in_(enr_ids))
+                ).all()
+            )
+            if enr_ids
+            else []
+        )
+        if own_send_ids:
+            events = db.scalars(
+                select(Event)
+                .where(
+                    Event.contact_id == contact_id,
+                    or_(Event.send_id.in_(own_send_ids), Event.send_id.is_(None)),
+                )
+                .order_by(Event.created_at.desc())
+            ).all()
+        else:
+            events = db.scalars(
+                select(Event)
+                .where(Event.contact_id == contact_id, Event.send_id.is_(None))
+                .order_by(Event.created_at.desc())
+            ).all()
     return TimelineOut(
         events=[EventOut.model_validate(e) for e in events],
         enrollments=[EnrollmentOut.model_validate(e) for e in enrollments],

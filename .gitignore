@@ -27,6 +27,10 @@ yarn-error.log*
 .env.*.local
 
 # Data dir (keep .gitkeep)
+data/*.db
+data/*.db-journal
+data/*.sqlite*
+data/backups/
 backend/data/*.db
 backend/data/*.db-journal
 backend/data/*.sqlite
