@@ -41,7 +41,9 @@ from ..campaigns.render import render_preview
 from ..campaigns.spintax import (
     build_string_jinja_env,
     count_spintax_combinations,
+    enrich_render_context,
     find_fallback_guarded_variables,
+    normalize_template_placeholders,
     resolve_spintax,
 )
 from ..campaigns.window import compute_safe_schedule_plan
@@ -72,7 +74,7 @@ def _detect_template_variables(template_str: str) -> set[str]:
         return set()
     try:
         env = _string_env(autoescape=False)
-        parsed = env.parse(template_str)
+        parsed = env.parse(normalize_template_placeholders(template_str))
         return meta.find_undeclared_variables(parsed)
     except Exception:
         return set()
@@ -98,7 +100,7 @@ def _build_context(recipient_data: dict[str, Any], base_url: Optional[str] = Non
         for k, v in custom_fields.items():
             if v is not None:
                 ctx[k] = v.strip() if isinstance(v, str) else v
-    return ctx
+    return enrich_render_context(ctx)
 
 
 class MailMergePreviewRequest(BaseModel):
@@ -146,14 +148,18 @@ def preview_mail_merge(payload: MailMergePreviewRequest):
     try:
         seed_base = str(ctx.get("email") or "preview")
         env_subject = _string_env(autoescape=False)
-        rendered_subject = resolve_spintax(
-            env_subject.from_string(payload.subject_template).render(**ctx),
-            seed_key=f"subj:{seed_base}",
-        )
+        norm_subj = normalize_template_placeholders(payload.subject_template)
+        rendered_subject = " ".join(
+            resolve_spintax(
+                env_subject.from_string(norm_subj).render(**ctx),
+                seed_key=f"subj:{seed_base}",
+            ).splitlines()
+        ).strip()
 
         env_body = _string_env(autoescape=(fmt == "html"))
+        norm_body = normalize_template_placeholders(payload.body_template)
         rendered_body = resolve_spintax(
-            env_body.from_string(payload.body_template).render(**ctx),
+            env_body.from_string(norm_body).render(**ctx),
             seed_key=f"body:{seed_base}",
         )
 
@@ -863,14 +869,18 @@ def send_test_email(
     try:
         seed_base = str(payload.test_email or ctx.get("email") or "test")
         env_subject = _string_env(autoescape=False)
-        subject = resolve_spintax(
-            env_subject.from_string(payload.subject_template).render(**ctx),
-            seed_key=f"subj:{seed_base}",
-        )
+        norm_subj = normalize_template_placeholders(payload.subject_template)
+        subject = " ".join(
+            resolve_spintax(
+                env_subject.from_string(norm_subj).render(**ctx),
+                seed_key=f"subj:{seed_base}",
+            ).splitlines()
+        ).strip()
 
         env_body = _string_env(autoescape=(fmt == "html"))
+        norm_body = normalize_template_placeholders(payload.body_template)
         body = resolve_spintax(
-            env_body.from_string(payload.body_template).render(**ctx),
+            env_body.from_string(norm_body).render(**ctx),
             seed_key=f"body:{seed_base}",
         )
     except Exception as e:
@@ -944,7 +954,21 @@ def execute_mail_merge(
 
     fmt = (payload.format or "html").lower()
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-    display_title = payload.campaign_name.strip() if payload.campaign_name else f"Mail Merge ({datetime.utcnow().strftime('%b %d, %H:%M')})"
+    raw_title = (
+        payload.campaign_name.strip()
+        if payload.campaign_name and payload.campaign_name.strip()
+        else payload.subject_template.strip()
+    )
+    if raw_title:
+        cleaned_title = re.sub(
+            r"\{\{\s*([A-Za-z0-9_ \-./]+?)(?:\s*\|\s*[^}]*|\s+or\s+[^}]*)?\s*\}\}",
+            lambda m: f"[{m.group(1).strip()}]",
+            raw_title,
+        )
+        cleaned_title = resolve_spintax(cleaned_title, seed_key="campaign-title").strip()
+        display_title = cleaned_title[:80] or f"Mail Merge ({datetime.utcnow().strftime('%b %d, %H:%M')})"
+    else:
+        display_title = f"Mail Merge ({datetime.utcnow().strftime('%b %d, %H:%M')})"
 
     # 1. Create unique Template
     unique_tpl_name = f"Mail Merge: {display_title} [{secrets.token_hex(4)}]"

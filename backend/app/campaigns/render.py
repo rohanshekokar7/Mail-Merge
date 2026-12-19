@@ -13,7 +13,13 @@ from ..config import settings
 from ..models import Template, Contact, ScheduledSend, TrackingToken, TokenKind
 from ..settings_store import resolve_base_url
 from ..tracking.unsubscribe import build_unsubscribe_url
-from .spintax import build_file_jinja_env, build_string_jinja_env, resolve_spintax
+from .spintax import (
+    build_file_jinja_env,
+    build_string_jinja_env,
+    enrich_render_context,
+    normalize_template_placeholders,
+    resolve_spintax,
+)
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent.parent / "templates"
@@ -48,7 +54,7 @@ def _context(
     }
     for k, v in (contact.custom_fields or {}).items():
         ctx[k] = v.strip() if isinstance(v, str) else v
-    return ctx
+    return enrich_render_context(ctx)
 
 
 def _template_format(template: Template) -> str:
@@ -56,24 +62,29 @@ def _template_format(template: Template) -> str:
 
 
 def _render_subject(template: Template, ctx: dict) -> str:
+    rich_ctx = enrich_render_context(ctx)
     env = _string_env(autoescape=False)
-    rendered = env.from_string(template.subject_template).render(**ctx)
-    seed = f"subj:{ctx.get('email', '')}:{template.id or template.name}"
-    return resolve_spintax(rendered, seed_key=seed)
+    norm_subj = normalize_template_placeholders(template.subject_template or "")
+    rendered = env.from_string(norm_subj).render(**rich_ctx)
+    seed = f"subj:{rich_ctx.get('email', '')}:{template.id or template.name}"
+    resolved = resolve_spintax(rendered, seed_key=seed)
+    return " ".join(resolved.splitlines()).strip()
 
 
 def _render_body(template: Template, ctx: dict) -> str:
+    rich_ctx = enrich_render_context(ctx)
     fmt = _template_format(template)
-    seed = f"body:{ctx.get('email', '')}:{template.id or template.name}"
+    seed = f"body:{rich_ctx.get('email', '')}:{template.id or template.name}"
     if template.body:
         env = _string_env(autoescape=(fmt == "html"))
-        rendered = env.from_string(template.body).render(**ctx)
+        norm_body = normalize_template_placeholders(template.body)
+        rendered = env.from_string(norm_body).render(**rich_ctx)
         return resolve_spintax(rendered, seed_key=seed)
     # Fall back to on-disk file (seeded HTML templates).
     if not template.file_path:
         raise ValueError("template has no body and no file_path")
     env = _file_env()
-    rendered = env.get_template(template.file_path).render(**ctx)
+    rendered = env.get_template(template.file_path).render(**rich_ctx)
     return resolve_spintax(rendered, seed_key=seed)
 
 

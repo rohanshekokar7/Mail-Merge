@@ -33,6 +33,101 @@ _FALLBACK_GUARDED_RE = re.compile(
     r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\|\s*(?:default|d|fallback|first_name)\b|\bor\b)",
 )
 
+_JINJA_KEYWORDS = {
+    "or",
+    "and",
+    "not",
+    "in",
+    "is",
+    "if",
+    "else",
+    "true",
+    "false",
+    "none",
+}
+
+# Matches leading column variable inside `{{ ... }}` before `}}`, `|`, or boolean/conditional keywords,
+# allowing spaces/hyphens/slashes/casing like `{{ Company Name }}` or `{{ Company Name | default("Firm") }}`.
+_PLACEHOLDER_VAR_RE = re.compile(
+    r"(\{\{\s*)([A-Za-z_][A-Za-z0-9_ \-./]*?)(\s*(?:\||\}\}|\s+(?:or|and|if|else|in|is)\b))"
+)
+
+_COMMON_COLUMN_ALIASES: tuple[tuple[str, str], ...] = (
+    ("company", "company_name"),
+    ("firm", "firm_name"),
+    ("startup", "startup_name"),
+    ("organization", "organization_name"),
+    ("speaker", "speaker_name"),
+    ("investor", "investor_name"),
+    ("poc", "poc_name"),
+    ("founder", "founder_name"),
+)
+
+
+def normalize_var_key(raw_key: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9_]", "_", (raw_key or "").strip().lower())
+    return re.sub(r"_+", "_", cleaned).strip("_")
+
+
+def normalize_template_placeholders(template_str: str) -> str:
+    """Normalize `{{ Column Name }}` / `{{ COMPANY }}` variable identifiers inside Jinja2 expressions
+    into valid normalized snake_case identifiers so space-separated or mixed-case sheet headers work seamlessly."""
+    if not template_str or "{{" not in template_str:
+        return template_str
+
+    def _rewrite(match: re.Match[str]) -> str:
+        prefix, raw_var, suffix = match.group(1), match.group(2), match.group(3)
+        tokens = raw_var.strip().split()
+        if not tokens:
+            return match.group(0)
+        # Do not collapse if any whitespace-separated token is a Jinja2 operator/keyword
+        if len(tokens) > 1 and any(tok.lower() in _JINJA_KEYWORDS for tok in tokens):
+            return match.group(0)
+        if len(tokens) == 1 and tokens[0].lower() in _JINJA_KEYWORDS:
+            return match.group(0)
+        norm = normalize_var_key(raw_var)
+        if not norm or norm[0].isdigit():
+            return match.group(0)
+        return f"{prefix}{norm}{suffix}"
+
+    return _PLACEHOLDER_VAR_RE.sub(_rewrite, template_str)
+
+
+def enrich_render_context(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of `ctx` enriched with normalized snake_case keys and non-destructive common aliases
+    so `{{ Company }}`, `{{ company }}`, `{{ COMPANY }}`, and `{{ Company Name }}` all resolve reliably."""
+    out: dict[str, Any] = {}
+    for k, v in (ctx or {}).items():
+        key_str = str(k)
+        out[key_str] = v
+        if key_str.startswith("_"):
+            continue
+        norm = normalize_var_key(key_str)
+        if norm:
+            existing = out.get(norm)
+            if norm not in out or (
+                (existing is None or str(existing).strip() == "")
+                and v is not None
+                and str(v).strip() != ""
+            ):
+                out[norm] = v
+        low = key_str.strip().lower()
+        if low and low.isidentifier() and low not in out:
+            out[low] = v
+
+    # Non-destructive bidirectional aliases (only fill missing/blank alias when counterpart is populated)
+    for short_k, full_k in _COMMON_COLUMN_ALIASES:
+        short_val = out.get(short_k)
+        full_val = out.get(full_k)
+        short_has = short_val is not None and str(short_val).strip() != ""
+        full_has = full_val is not None and str(full_val).strip() != ""
+        if full_has and short_k not in out:
+            out[short_k] = full_val
+        elif short_has and full_k not in out:
+            out[full_k] = short_val
+
+    return out
+
 
 def smart_default(value: Any, default_value: Any = "", boolean: bool = True) -> Any:
     """Jinja2 `default` filter where `boolean=True` by default and whitespace counts as blank."""
@@ -126,4 +221,5 @@ def find_fallback_guarded_variables(template_str: str) -> set[str]:
     """Return variable names that already have an explicit `| default(...)` or `or` fallback."""
     if not template_str:
         return set()
-    return set(_FALLBACK_GUARDED_RE.findall(template_str))
+    normalized = normalize_template_placeholders(template_str)
+    return set(_FALLBACK_GUARDED_RE.findall(normalized))

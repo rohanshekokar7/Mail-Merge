@@ -344,6 +344,9 @@ export default function MailMerge() {
     'Quick question | Connecting from E-Cell IIT Kharagpur',
   );
   const subjectInputRef = useRef<HTMLInputElement>(null);
+  const followUpSubjectInputRef = useRef<HTMLInputElement>(null);
+  const subjectPickerRef = useRef<HTMLDivElement>(null);
+  const [showSubjectColPicker, setShowSubjectColPicker] = useState(false);
   const insertTokenRef = useRef<((tag: string) => void) | null>(null);
 
   // Sending, Schedule Send & Toast State
@@ -1005,6 +1008,9 @@ export default function MailMerge() {
       if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) {
         setShowSendMenu(false);
       }
+      if (subjectPickerRef.current && !subjectPickerRef.current.contains(e.target as Node)) {
+        setShowSubjectColPicker(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -1486,21 +1492,163 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
     );
   };
 
+  const subjectColumnOptions = useMemo(() => {
+    const items: Array<{ label: string; tag: string; sample: string }> = [];
+    const seen = new Set<string>();
+    const addOpt = (label: string, tag: string) => {
+      const cleanTag = tag.trim();
+      if (!cleanTag || cleanTag.startsWith('_') || seen.has(cleanTag)) return;
+      seen.add(cleanTag);
+      let sample = '';
+      if (activePreviewRecipient) {
+        if (cleanTag === 'email') sample = activePreviewRecipient.email || '';
+        else if (cleanTag === 'name') sample = activePreviewRecipient.name || '';
+        else {
+          sample =
+            activePreviewRecipient.custom_fields[cleanTag] ??
+            activePreviewRecipient.custom_fields[label] ??
+            '';
+        }
+      }
+      items.push({ label, tag: cleanTag, sample });
+    };
+
+    csvHeaders.forEach((h, idx) => {
+      addOpt(h, normalizeHeaderTag(h, idx));
+    });
+    availableTags.forEach((t) => {
+      addOpt(t, t);
+    });
+    return items;
+  }, [csvHeaders, availableTags, activePreviewRecipient]);
+
+  const liveRenderedSubjectLine = useMemo(() => {
+    const raw = activePreviewSubject;
+    if (!raw || (!raw.includes('{{') && !/\{[^{}|]+\|[^{}]+\}/.test(raw))) {
+      return null;
+    }
+    const rec = activePreviewRecipient;
+    const lookupValue = (rawVar: string): string => {
+      const norm = normalizeHeaderTag(rawVar, 0);
+      if (!rec) {
+        if (norm === 'name') return 'Sample Contact';
+        if (norm === 'email') return 'recipient@example.com';
+        return `[${rawVar.trim()}]`;
+      }
+      if (norm === 'email') return rec.email || '';
+      if (norm === 'name') return rec.name || '';
+      const cf = rec.custom_fields || {};
+      if (rawVar.trim() in cf && cf[rawVar.trim()]) return cf[rawVar.trim()];
+      if (norm in cf && cf[norm]) return cf[norm];
+      const aliases: Record<string, string> = {
+        company: 'company_name',
+        company_name: 'company',
+        firm: 'firm_name',
+        firm_name: 'firm',
+        startup: 'startup_name',
+        startup_name: 'startup',
+        speaker: 'speaker_name',
+        speaker_name: 'speaker',
+        investor: 'investor_name',
+        investor_name: 'investor',
+        poc: 'poc_name',
+        poc_name: 'poc',
+      };
+      const alt = aliases[norm];
+      if (alt && cf[alt]) return cf[alt];
+      return '';
+    };
+
+    let out = raw.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_full, exprStr: string) => {
+      const defaultMatch = exprStr.match(
+        /^([A-Za-z_][A-Za-z0-9_ \-./]*?)\s*(?:\|\s*(?:default|d|fallback|first_name)\s*\(\s*["']([^"']*)["']\s*\)|\s+or\s+["']([^"']*)["'])$/i,
+      );
+      if (defaultMatch) {
+        const varPart = defaultMatch[1];
+        const fallbackVal = defaultMatch[2] ?? defaultMatch[3] ?? '';
+        const val = lookupValue(varPart).trim();
+        if (!val) return fallbackVal;
+        if (/\|\s*first_name\s*\(/i.test(exprStr)) {
+          return val.split(/\s+/)[0]?.replace(/[,.;:]+$/, '') || fallbackVal;
+        }
+        return val;
+      }
+      const val = lookupValue(exprStr.split('|')[0]).trim();
+      return val;
+    });
+
+    out = out.replace(/(?<!\{)\{([^{}%|]+(?:\|[^{}%]*)+)\}(?!\})/g, (_m, choices: string) => {
+      const parts = choices
+        .split('|')
+        .map((c) => c.trim())
+        .filter(Boolean);
+      if (parts.length === 0) return '';
+      return parts[safePreviewIdx % parts.length];
+    });
+    return out.replace(/\s+/g, ' ').trim();
+  }, [activePreviewSubject, activePreviewRecipient, safePreviewIdx]);
+
+  const insertIntoSubject = (tagOrExpr: string) => {
+    const trimmed = tagOrExpr.trim();
+    const isRaw = trimmed.startsWith('{{') || trimmed.startsWith('{');
+    const placeholder = isRaw ? trimmed : `{{ ${trimmed} }}`;
+    setActiveField('subject');
+
+    if (activeStepTab === 0) {
+      const input = subjectInputRef.current;
+      const val = subject;
+      const start = input ? (input.selectionStart ?? val.length) : val.length;
+      const end = input ? (input.selectionEnd ?? val.length) : val.length;
+      const updated = val.substring(0, start) + placeholder + val.substring(end);
+      setSubject(updated);
+      setTimeout(() => {
+        if (subjectInputRef.current) {
+          subjectInputRef.current.focus();
+          const cursor = start + placeholder.length;
+          subjectInputRef.current.setSelectionRange(cursor, cursor);
+        }
+      }, 0);
+    } else {
+      const input = followUpSubjectInputRef.current;
+      const curFu = followUps[activeStepTab - 1];
+      const baseVal =
+        curFu?.subject_template && curFu.subject_template.trim().length > 0
+          ? curFu.subject_template
+          : subject
+            ? subject.trim().toLowerCase().startsWith('re:')
+              ? `${subject} `
+              : `Re: ${subject} `
+            : '';
+      const start =
+        input && curFu?.subject_template
+          ? (input.selectionStart ?? baseVal.length)
+          : baseVal.length;
+      const end =
+        input && curFu?.subject_template
+          ? (input.selectionEnd ?? baseVal.length)
+          : baseVal.length;
+      const updated = baseVal.substring(0, start) + placeholder + baseVal.substring(end);
+      setFollowUps((prev) =>
+        prev.map((it, idx) =>
+          idx === activeStepTab - 1 ? { ...it, subject_template: updated } : it,
+        ),
+      );
+      setTimeout(() => {
+        if (followUpSubjectInputRef.current) {
+          followUpSubjectInputRef.current.focus();
+          const cursor = start + placeholder.length;
+          followUpSubjectInputRef.current.setSelectionRange(cursor, cursor);
+        }
+      }, 0);
+    }
+  };
+
   const insertToken = (tagOrExpr: string) => {
     const trimmed = tagOrExpr.trim();
     const isRaw = trimmed.startsWith('{{') || trimmed.startsWith('{');
     const placeholder = isRaw ? trimmed : `{{ ${trimmed} }}`;
-    if (activeField === 'subject' && subjectInputRef.current && activeStepTab === 0) {
-      const input = subjectInputRef.current;
-      const start = input.selectionStart || 0;
-      const end = input.selectionEnd || 0;
-      const val = subject;
-      const updated = val.substring(0, start) + placeholder + val.substring(end);
-      setSubject(updated);
-      setTimeout(() => {
-        input.focus();
-        input.setSelectionRange(start + placeholder.length, start + placeholder.length);
-      }, 0);
+    if (activeField === 'subject') {
+      insertIntoSubject(placeholder);
     } else if (insertTokenRef.current) {
       insertTokenRef.current(placeholder);
     } else {
@@ -3447,8 +3595,10 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             <button
                               key={tag}
                               type="button"
+                              onMouseDown={(e) => e.preventDefault()}
                               onClick={() => insertToken(tag)}
                               className="px-2.5 py-0.5 text-[11px] font-mono font-medium rounded-md bg-white text-[#0b57d0] border border-blue-200/90 hover:bg-blue-50 hover:border-blue-300 transition-all active:scale-95 cursor-pointer shrink-0"
+                              title={`Insert {{ ${tag} }} into ${activeField === 'subject' ? 'Subject line' : 'Message body'}`}
                             >
                               {`{{ ${tag} }}`}
                             </button>
@@ -3599,6 +3749,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                           />
                           <button
                             type="button"
+                            onMouseDown={(e) => e.preventDefault()}
                             onClick={() => {
                               const safeFallback = (fallbackDefaultVal || 'there').replace(
                                 /"/g,
@@ -3624,6 +3775,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                               <button
                                 key={sp.label}
                                 type="button"
+                                onMouseDown={(e) => e.preventDefault()}
                                 onClick={() => {
                                   insertToken(sp.expr);
                                   setHelperDrawer('none');
@@ -3645,6 +3797,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             />
                             <button
                               type="button"
+                              onMouseDown={(e) => e.preventDefault()}
                               onClick={() => {
                                 const parts = customSpintaxInput
                                   .split('|')
@@ -3736,99 +3889,212 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       </div>
                     </div>
 
-                    {activeFollowUp ? (
-                      <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 bg-blue-50/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-                        <div className="flex flex-wrap items-center gap-1.5 text-slate-700 flex-1 min-w-[260px]">
-                          <span className="font-semibold text-slate-800">Auto-send</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={60}
-                            value={activeFollowUp.delay_days}
-                            onChange={(e) => {
-                              const days = Math.max(1, Math.min(60, Number(e.target.value) || 3));
-                              setFollowUps((prev) =>
-                                prev.map((it, idx) =>
-                                  idx === activeStepTab - 1 ? { ...it, delay_days: days } : it,
-                                ),
-                              );
-                            }}
-                            className="w-14 px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-center focus:outline-none focus:border-[#0b57d0]"
-                          />
-                          <span>days after Step {activeStepTab} if</span>
-                          <select
-                            value={activeFollowUp.condition || 'no_reply'}
-                            onChange={(e) => {
-                              const cond = e.target.value as 'no_reply' | 'not_opened';
-                              setFollowUps((prev) =>
-                                prev.map((it, idx) =>
-                                  idx === activeStepTab - 1 ? { ...it, condition: cond } : it,
-                                ),
-                              );
-                            }}
-                            className="px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
-                          >
-                            <option value="no_reply">No Reply (Recommended)</option>
-                            <option value="not_opened">Not Opened</option>
-                          </select>
-                          <input
-                            type="text"
-                            value={activeFollowUp.subject_template || ''}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setFollowUps((prev) =>
-                                prev.map((it, idx) =>
-                                  idx === activeStepTab - 1
-                                    ? { ...it, subject_template: val }
-                                    : it,
-                                ),
-                              );
-                            }}
-                            placeholder={`Subject (default: Re: ${subject || 'Initial Subject'})`}
-                            className="flex-1 min-w-[200px] px-2.5 py-0.5 text-xs bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
-                          />
-                        </div>
-
-                        <div className="flex items-center gap-1 flex-wrap">
-                          <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mr-0.5">
-                            Presets:
-                          </span>
-                          {FOLLOW_UP_PRESETS.map((preset) => (
-                            <button
-                              key={preset.label}
-                              type="button"
-                              onClick={() =>
+                    <div ref={subjectPickerRef} className="relative border-b border-slate-200 bg-white shrink-0">
+                      {activeFollowUp ? (
+                        <div className="px-3.5 sm:px-4 py-2 bg-blue-50/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5 text-slate-700 flex-1 min-w-[260px]">
+                            <span className="font-semibold text-slate-800">Auto-send</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={activeFollowUp.delay_days}
+                              onChange={(e) => {
+                                const days = Math.max(1, Math.min(60, Number(e.target.value) || 3));
+                                setFollowUps((prev) =>
+                                  prev.map((it, idx) =>
+                                    idx === activeStepTab - 1 ? { ...it, delay_days: days } : it,
+                                  ),
+                                );
+                              }}
+                              className="w-14 px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-center focus:outline-none focus:border-[#0b57d0]"
+                            />
+                            <span>days after Step {activeStepTab} if</span>
+                            <select
+                              value={activeFollowUp.condition || 'no_reply'}
+                              onChange={(e) => {
+                                const cond = e.target.value as 'no_reply' | 'not_opened';
+                                setFollowUps((prev) =>
+                                  prev.map((it, idx) =>
+                                    idx === activeStepTab - 1 ? { ...it, condition: cond } : it,
+                                  ),
+                                );
+                              }}
+                              className="px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
+                            >
+                              <option value="no_reply">No Reply (Recommended)</option>
+                              <option value="not_opened">Not Opened</option>
+                            </select>
+                            <input
+                              ref={followUpSubjectInputRef}
+                              type="text"
+                              value={activeFollowUp.subject_template || ''}
+                              onFocus={() => setActiveField('subject')}
+                              onChange={(e) => {
+                                const val = e.target.value;
                                 setFollowUps((prev) =>
                                   prev.map((it, idx) =>
                                     idx === activeStepTab - 1
-                                      ? { ...it, body_template: preset.body }
+                                      ? { ...it, subject_template: val }
                                       : it,
                                   ),
-                                )
-                              }
-                              className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[11px] text-slate-700 font-medium cursor-pointer"
+                                );
+                              }}
+                              placeholder={`Subject (default: Re: ${subject || 'Initial Subject'}) — supports {{ column }}`}
+                              className="flex-1 min-w-[200px] px-2.5 py-0.5 text-xs bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
+                            />
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setShowSubjectColPicker((p) => !p)}
+                              className="px-2 py-0.5 rounded-md bg-white hover:bg-blue-50 text-[#0b57d0] border border-blue-200 text-[11px] font-semibold cursor-pointer shrink-0"
+                              title="Insert personalized sheet/CSV column into Follow-Up Subject"
                             >
-                              {preset.label}
+                              + Subject Column
                             </button>
-                          ))}
+                          </div>
+
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mr-0.5">
+                              Presets:
+                            </span>
+                            {FOLLOW_UP_PRESETS.map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() =>
+                                  setFollowUps((prev) =>
+                                    prev.map((it, idx) =>
+                                      idx === activeStepTab - 1
+                                        ? { ...it, body_template: preset.body }
+                                        : it,
+                                    ),
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[11px] text-slate-700 font-medium cursor-pointer"
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    ) : (
-                      <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 flex items-center gap-2 bg-white shrink-0">
-                        <span className="text-xs font-semibold text-slate-500 w-14 select-none shrink-0">
-                          Subject
-                        </span>
-                        <input
-                          ref={subjectInputRef}
-                          type="text"
-                          value={subject}
-                          onFocus={() => setActiveField('subject')}
-                          onChange={(e) => setSubject(e.target.value)}
-                          placeholder="Enter personalized subject line..."
-                          className="w-full text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
-                        />
-                      </div>
-                    )}
+                      ) : (
+                        <div className="px-3.5 sm:px-4 py-2 flex items-center gap-2 bg-white">
+                          <span className="text-xs font-semibold text-slate-500 w-14 select-none shrink-0">
+                            Subject
+                          </span>
+                          <input
+                            ref={subjectInputRef}
+                            type="text"
+                            value={subject}
+                            onFocus={() => setActiveField('subject')}
+                            onChange={(e) => setSubject(e.target.value)}
+                            placeholder="Enter subject line — click + Column or use {{ company_name }} to personalize..."
+                            className="w-full text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
+                          />
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setShowSubjectColPicker((p) => !p)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer shrink-0 ${
+                              showSubjectColPicker
+                                ? 'bg-[#0b57d0] text-white border-[#0b57d0]'
+                                : 'bg-blue-50/80 hover:bg-blue-100 text-[#0b57d0] border-blue-200'
+                            }`}
+                            title="Insert any custom sheet/CSV column directly into the Subject line"
+                          >
+                            <span>+ Insert Column</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {showSubjectColPicker && (
+                        <div className="absolute right-3 top-full mt-1 w-80 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-xl shadow-elevated z-30 p-2 space-y-1.5">
+                          <div className="flex items-center justify-between px-1.5 pb-1 border-b border-slate-100">
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              Insert Column in Subject
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {activePreviewRecipient
+                                ? `Sample: ${activePreviewRecipient.email}`
+                                : 'Click to insert'}
+                            </span>
+                          </div>
+                          <div className="max-h-52 overflow-y-auto divide-y divide-slate-100">
+                            {subjectColumnOptions.map((opt) => (
+                              <button
+                                key={opt.tag}
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => {
+                                  insertIntoSubject(opt.tag);
+                                  setShowSubjectColPicker(false);
+                                }}
+                                className="w-full px-2 py-1.5 text-left hover:bg-blue-50/70 rounded-md flex items-center justify-between gap-2 text-xs cursor-pointer"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-medium text-slate-800 truncate">
+                                    {opt.label}
+                                  </div>
+                                  <div className="text-[10px] font-mono text-[#0b57d0]">
+                                    {`{{ ${opt.tag} }}`}
+                                  </div>
+                                </div>
+                                {opt.sample ? (
+                                  <span className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-1.5 py-0.5 rounded max-w-[130px] truncate shrink-0">
+                                    {opt.sample}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400 shrink-0">
+                                    Insert
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {liveRenderedSubjectLine !== null && (
+                        <div className="px-3.5 sm:px-4 py-1 bg-slate-50/90 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
+                          <div className="min-w-0 flex items-center gap-1.5 truncate">
+                            <span className="font-semibold text-emerald-700 shrink-0">
+                              Subject Preview
+                              {activePreviewRecipient
+                                ? ` (${safePreviewIdx + 1}/${recipients.length}):`
+                                : ':'}
+                            </span>
+                            <span className="text-slate-800 font-medium truncate" title={liveRenderedSubjectLine}>
+                              {liveRenderedSubjectLine}
+                            </span>
+                          </div>
+                          {recipients.length > 1 && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={safePreviewIdx <= 0}
+                                onClick={() => setPreviewIdx((i) => Math.max(0, i - 1))}
+                                className="px-1.5 py-0.2 rounded border border-slate-200 bg-white text-slate-600 disabled:opacity-40 cursor-pointer"
+                                title="Previous recipient"
+                              >
+                                ‹
+                              </button>
+                              <button
+                                type="button"
+                                disabled={safePreviewIdx >= recipients.length - 1}
+                                onClick={() =>
+                                  setPreviewIdx((i) => Math.min(recipients.length - 1, i + 1))
+                                }
+                                className="px-1.5 py-0.2 rounded border border-slate-200 bg-white text-slate-600 disabled:opacity-40 cursor-pointer"
+                                title="Next recipient"
+                              >
+                                ›
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
                     {/* Message Body Canvas */}
                     <div className="flex-1 min-h-0 flex flex-col bg-white">
