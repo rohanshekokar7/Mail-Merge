@@ -40,6 +40,9 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("users", "custom_daily_limit", "INTEGER"),
     ("templates", "is_system", "BOOLEAN NOT NULL DEFAULT 0"),
     ("contacts", "user_id", "INTEGER"),
+    ("campaigns", "source_type", "VARCHAR(32)"),
+    ("campaigns", "source_name", "VARCHAR(255)"),
+    ("campaigns", "source_data", "TEXT"),
 ]
 
 

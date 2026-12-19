@@ -1703,6 +1703,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         draft_id: originatingDraftId,
         sheet_url: activeSheetUrl || undefined,
         sheet_sync_enabled: Boolean(activeSheetUrl && sheetSyncEnabled),
+        source_name: csvFileName || undefined,
+        source_headers: csvHeaders.length > 0 ? csvHeaders : undefined,
+        source_rows: sourceRawRows.length > 0 ? sourceRawRows : undefined,
         follow_ups: followUps.filter((f) => f.body_template.trim().length > 0),
       });
 
@@ -1783,6 +1786,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         draft_id: originatingDraftId,
         sheet_url: activeSheetUrl || undefined,
         sheet_sync_enabled: Boolean(activeSheetUrl && sheetSyncEnabled),
+        source_name: csvFileName || undefined,
+        source_headers: csvHeaders.length > 0 ? csvHeaders : undefined,
+        source_rows: sourceRawRows.length > 0 ? sourceRawRows : undefined,
         follow_ups: followUps.filter((f) => f.body_template.trim().length > 0),
       });
 

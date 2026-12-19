@@ -940,6 +940,9 @@ class MailMergeExecuteRequest(BaseModel):
     draft_id: Optional[int] = None
     sheet_url: Optional[str] = None
     sheet_sync_enabled: bool = False
+    source_name: Optional[str] = None
+    source_headers: Optional[list[str]] = None
+    source_rows: Optional[list[list[Any]]] = None
     follow_ups: list[FollowUpStepPayload] = Field(default_factory=list)
 
 
@@ -991,6 +994,64 @@ def execute_mail_merge(
         fu for fu in (payload.follow_ups or []) if (fu.body_template or "").strip()
     ]
 
+    # Build source dataset snapshot so Admins can inspect/export the exact sheet/Excel/CSV used
+    clean_source_name = (payload.source_name or "").strip() or None
+    if clean_sheet_url:
+        resolved_source_type = "google_sheet"
+        if not clean_source_name:
+            clean_source_name = "Google Sheet"
+    elif clean_source_name and clean_source_name.lower().endswith(".xlsx"):
+        resolved_source_type = "excel"
+    elif clean_source_name:
+        resolved_source_type = "csv"
+    else:
+        resolved_source_type = "manual"
+        clean_source_name = "Recipients List"
+
+    snap_headers: list[str] = [str(h).strip() for h in (payload.source_headers or []) if str(h).strip()]
+    snap_rows: list[list[str]] = []
+    if snap_headers and payload.source_rows:
+        hlen = len(snap_headers)
+        for raw_r in payload.source_rows[:3000]:
+            if isinstance(raw_r, (list, tuple)):
+                str_r = ["" if cell is None else str(cell) for cell in raw_r[:hlen]]
+                if len(str_r) < hlen:
+                    str_r.extend([""] * (hlen - len(str_r)))
+                snap_rows.append(str_r)
+    else:
+        # Reconstruct tabular snapshot from payload.recipients + custom_fields
+        if not snap_headers:
+            discovered: list[str] = ["Email", "Name"]
+            seen_low = {"email", "name"}
+            for rec in payload.recipients[:1000]:
+                for k in (rec.custom_fields or {}).keys():
+                    ks = str(k).strip()
+                    if not ks or ks.startswith("_") or ks.lower() in seen_low:
+                        continue
+                    norm_ks = _normalize_tag_key(ks)
+                    if norm_ks in seen_low:
+                        continue
+                    seen_low.add(ks.lower())
+                    seen_low.add(norm_ks)
+                    discovered.append(ks)
+            snap_headers = discovered
+        for rec in payload.recipients[:3000]:
+            cf_map = rec.custom_fields or {}
+            built_row: list[str] = []
+            for h_idx, h_name in enumerate(snap_headers):
+                h_low = h_name.strip().lower()
+                h_norm = _normalize_tag_key(h_name, h_idx)
+                if h_low == "email":
+                    val = rec.email
+                elif h_low == "name":
+                    val = rec.name or cf_map.get("name") or ""
+                else:
+                    val = cf_map.get(h_name)
+                    if val is None:
+                        val = cf_map.get(h_norm, "")
+                built_row.append("" if val is None else str(val))
+            snap_rows.append(built_row)
+
     # 2. Create Campaign bound to current_user
     campaign = Campaign(
         name=display_title,
@@ -1002,6 +1063,9 @@ def execute_mail_merge(
         sheet_id=parsed_sheet_id,
         sheet_gid=parsed_sheet_gid,
         sheet_sync_enabled=enable_sheet_sync,
+        source_type=resolved_source_type,
+        source_name=clean_source_name,
+        source_data={"headers": snap_headers, "rows": snap_rows},
     )
     db.add(campaign)
     db.flush()

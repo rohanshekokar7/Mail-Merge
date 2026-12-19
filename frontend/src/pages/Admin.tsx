@@ -91,9 +91,10 @@ export default function Admin() {
   // Deep Inspector Modals
   const [inspectSendId, setInspectSendId] = useState<number | null>(null);
   const [inspectCampaignId, setInspectCampaignId] = useState<number | null>(null);
-  const [campaignModalTab, setCampaignModalTab] = useState<'recipients' | 'steps'>('recipients');
+  const [campaignModalTab, setCampaignModalTab] = useState<'recipients' | 'source' | 'steps'>('recipients');
   const [campaignModalStepIdx, setCampaignModalStepIdx] = useState<number>(0);
   const [campaignRecipientSearch, setCampaignRecipientSearch] = useState<string>('');
+  const [campaignSourceSearch, setCampaignSourceSearch] = useState<string>('');
 
   // Provision & Reset Password Modals
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -1295,7 +1296,7 @@ export default function Admin() {
                           )}
                         </td>
 
-                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-1">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1305,6 +1306,19 @@ export default function Admin() {
                             className="px-2.5 py-1 text-[11px] font-semibold text-[#0b57d0] bg-blue-50 hover:bg-blue-100 rounded-md cursor-pointer"
                           >
                             Inspect Mail
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCampaignModalTab('source');
+                              setCampaignSourceSearch('');
+                              setInspectCampaignId(s.campaign_id);
+                            }}
+                            className="px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 rounded-md cursor-pointer"
+                            title="View the exact Google Sheet or Excel/CSV dataset used in this campaign"
+                          >
+                            Sheet / Data
                           </button>
                         </td>
                       </tr>
@@ -1543,6 +1557,22 @@ export default function Admin() {
                           <div className="text-[11px] text-slate-500 truncate">
                             {m.subject_preview || '—'}
                           </div>
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-medium truncate max-w-[210px] ${
+                                m.source_type === 'google_sheet' || m.sheet_url
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200/80'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-200/80'
+                              }`}
+                              title={m.source_name || undefined}
+                            >
+                              {m.source_type === 'google_sheet' || m.sheet_url
+                                ? `Sheet: ${m.source_name || 'Google Sheet'}`
+                                : m.source_type === 'excel'
+                                  ? `Excel: ${m.source_name || 'Workbook.xlsx'}`
+                                  : `Data: ${m.source_name || 'CSV Recipients'}`}
+                            </span>
+                          </div>
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="font-medium text-slate-900">
@@ -1593,6 +1623,19 @@ export default function Admin() {
                           {formatDateTime(m.created_at)}
                         </td>
                         <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCampaignModalTab('source');
+                              setCampaignSourceSearch('');
+                              setInspectCampaignId(m.campaign_id);
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded cursor-pointer"
+                            title="Inspect and export the exact Google Sheet or Excel/CSV dataset used in this campaign"
+                          >
+                            View Data
+                          </button>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -2135,6 +2178,7 @@ export default function Admin() {
         onClose={() => {
           setInspectCampaignId(null);
           setCampaignRecipientSearch('');
+          setCampaignSourceSearch('');
         }}
         title={
           inspectedCampaign
@@ -2179,9 +2223,9 @@ export default function Admin() {
               </div>
             </div>
 
-            {/* Sub-tabs: Recipients vs Sequence Templates */}
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
-              <div className="flex items-center gap-2">
+            {/* Sub-tabs: Recipients vs Source Data (Sheet / Excel / CSV) vs Sequence Templates */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setCampaignModalTab('recipients')}
@@ -2192,6 +2236,17 @@ export default function Admin() {
                   }`}
                 >
                   Recipients &amp; Per-Step Delivery ({inspectedCampaign.recipients.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCampaignModalTab('source')}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    campaignModalTab === 'source'
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                  }`}
+                >
+                  Source Data (Sheet / Excel) ({inspectedCampaign.source_dataset?.total_rows ?? inspectedCampaign.recipients.length})
                 </button>
                 <button
                   type="button"
@@ -2211,6 +2266,15 @@ export default function Admin() {
                   value={campaignRecipientSearch}
                   onChange={(e) => setCampaignRecipientSearch(e.target.value)}
                   placeholder="Filter recipients..."
+                  className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none"
+                />
+              )}
+              {campaignModalTab === 'source' && (
+                <input
+                  type="search"
+                  value={campaignSourceSearch}
+                  onChange={(e) => setCampaignSourceSearch(e.target.value)}
+                  placeholder="Search any cell or column..."
                   className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none"
                 />
               )}
@@ -2289,6 +2353,117 @@ export default function Admin() {
                       ))}
                   </tbody>
                 </table>
+              </div>
+            ) : campaignModalTab === 'source' ? (
+              <div className="flex-1 min-h-[280px] flex flex-col gap-2.5">
+                {(() => {
+                  const ds = inspectedCampaign.source_dataset;
+                  const headers = ds?.headers || ['Email', 'Name'];
+                  const rawRows = ds?.rows || [];
+                  const q = campaignSourceSearch.trim().toLowerCase();
+                  const filteredRows = q
+                    ? rawRows.filter((row) =>
+                        row.some((cell) => (cell || '').toLowerCase().includes(q)),
+                      )
+                    : rawRows;
+                  const srcType = ds?.source_type || (inspectedCampaign.campaign.sheet_url ? 'google_sheet' : 'csv');
+                  const sheetLink = ds?.sheet_url || inspectedCampaign.campaign.sheet_url;
+
+                  return (
+                    <>
+                      <div className="px-3 py-2 rounded-xl bg-emerald-50/60 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                          <span className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-semibold uppercase">
+                            {srcType === 'google_sheet'
+                              ? 'Google Sheet'
+                              : srcType === 'excel'
+                                ? 'Excel (.xlsx)'
+                                : 'CSV / Tabular'}
+                          </span>
+                          <strong className="text-slate-900 truncate max-w-[300px]">
+                            {ds?.source_name || inspectedCampaign.campaign.name}
+                          </strong>
+                          <span className="text-[11px] text-slate-600">
+                            • {rawRows.length} row{rawRows.length === 1 ? '' : 's'} × {headers.length} column{headers.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {sheetLink && (
+                            <a
+                              href={sheetLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 text-[11px] font-semibold transition-colors"
+                            >
+                              <span>Open Google Sheet ↗</span>
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const safeName = (
+                                ds?.source_name ||
+                                `campaign-${inspectedCampaign.campaign.id}-source`
+                              )
+                                .replace(/[^a-zA-Z0-9._-]+/g, '_')
+                                .replace(/\.csv$/i, '');
+                              downloadCsv(`${safeName}.csv`, headers, rawRows);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            <span>Download CSV / Excel</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 min-h-[240px] max-h-[46dvh] overflow-auto border border-slate-200 rounded-lg bg-white">
+                        {filteredRows.length === 0 ? (
+                          <div className="py-10 text-center text-xs text-slate-400">
+                            No spreadsheet rows match your filter.
+                          </div>
+                        ) : (
+                          <table className="w-full text-left text-xs border-collapse">
+                            <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-600 font-semibold">
+                              <tr>
+                                <th className="py-2 px-3 w-10 border-r border-slate-200/80">#</th>
+                                {headers.map((h, hIdx) => (
+                                  <th
+                                    key={`${h}-${hIdx}`}
+                                    className="py-2 px-3 whitespace-nowrap border-r border-slate-100 last:border-r-0"
+                                  >
+                                    {h}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {filteredRows.map((row, rIdx) => (
+                                <tr key={rIdx} className="even:bg-slate-50/40 hover:bg-blue-50/30">
+                                  <td className="py-2 px-3 font-mono text-[11px] text-slate-400 border-r border-slate-100">
+                                    {rIdx + 1}
+                                  </td>
+                                  {headers.map((_, cIdx) => {
+                                    const cellVal = row[cIdx] ?? '';
+                                    return (
+                                      <td
+                                        key={cIdx}
+                                        className="py-2 px-3 text-slate-800 whitespace-nowrap max-w-[260px] truncate border-r border-slate-50 last:border-r-0"
+                                        title={cellVal}
+                                      >
+                                        {cellVal || <span className="text-slate-300">—</span>}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             ) : (
               <div className="flex-1 min-h-[300px] flex flex-col gap-2">

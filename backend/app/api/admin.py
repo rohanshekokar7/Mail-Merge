@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from datetime import datetime
 from typing import Any, Optional
@@ -653,7 +654,12 @@ def list_all_mail_merges(
                 "subject_preview": subject_preview,
                 "steps_count": max(1, len(steps)),
                 "thread_emails": bool(c.thread_emails),
+                "sheet_url": c.sheet_url,
                 "sheet_sync_enabled": bool(c.sheet_sync_enabled),
+                "source_type": c.source_type
+                or ("google_sheet" if c.sheet_url else "csv"),
+                "source_name": c.source_name
+                or ("Google Sheet" if c.sheet_url else "Campaign Recipients"),
                 "status": c.status.value if hasattr(c.status, "value") else str(c.status),
                 "created_at": c.created_at.isoformat() if c.created_at else "",
                 "next_send_at": next_send_dt.isoformat() if next_send_dt else None,
@@ -676,6 +682,82 @@ def list_all_mail_merges(
             break
 
     return results
+
+
+def _build_campaign_source_dataset(c: Campaign) -> dict[str, Any]:
+    """Return stored spreadsheet/CSV/Excel snapshot for `c`, or reconstruct it seamlessly
+    from enrolled contacts and their custom_fields for historical campaigns."""
+    src_type = c.source_type or ("google_sheet" if c.sheet_url else "csv")
+    src_name = c.source_name or ("Google Sheet" if c.sheet_url else f"{c.name} — Recipients")
+    raw_snap = c.source_data if isinstance(c.source_data, dict) else None
+
+    if raw_snap and isinstance(raw_snap.get("headers"), list) and isinstance(raw_snap.get("rows"), list):
+        headers = [str(h) for h in raw_snap["headers"]]
+        rows = [
+            ["" if cell is None else str(cell) for cell in r]
+            for r in raw_snap["rows"]
+            if isinstance(r, list)
+        ]
+        if headers and rows:
+            return {
+                "source_type": src_type,
+                "source_name": src_name,
+                "sheet_url": c.sheet_url,
+                "headers": headers,
+                "rows": rows,
+                "total_rows": len(rows),
+                "is_reconstructed": False,
+            }
+
+    # Reconstruct from enrollments + contact.custom_fields
+    headers: list[str] = ["Email", "Name"]
+    seen_norm = {"email", "name"}
+    enrollments = list(c.enrollments or [])
+    for enr in enrollments:
+        ct = enr.contact
+        if not ct or not isinstance(ct.custom_fields, dict):
+            continue
+        for k in ct.custom_fields.keys():
+            ks = str(k).strip()
+            if not ks or ks.startswith("_"):
+                continue
+            norm_k = re.sub(r"_+", "_", re.sub(r"[^a-z0-9_]", "_", ks.lower())).strip("_")
+            if ks.lower() in seen_norm or norm_k in seen_norm:
+                continue
+            seen_norm.add(ks.lower())
+            seen_norm.add(norm_k)
+            headers.append(ks)
+
+    rows: list[list[str]] = []
+    for enr in enrollments:
+        ct = enr.contact
+        if not ct:
+            continue
+        cf = ct.custom_fields if isinstance(ct.custom_fields, dict) else {}
+        row_vals: list[str] = []
+        for h in headers:
+            hl = h.lower()
+            hn = re.sub(r"_+", "_", re.sub(r"[^a-z0-9_]", "_", hl)).strip("_")
+            if hl == "email":
+                val = ct.email or ""
+            elif hl == "name":
+                val = ct.name or cf.get("name") or ""
+            else:
+                val = cf.get(h)
+                if val is None:
+                    val = cf.get(hn, "")
+            row_vals.append("" if val is None else str(val))
+        rows.append(row_vals)
+
+    return {
+        "source_type": src_type,
+        "source_name": src_name,
+        "sheet_url": c.sheet_url,
+        "headers": headers,
+        "rows": rows,
+        "total_rows": len(rows),
+        "is_reconstructed": True,
+    }
 
 
 @router.get("/campaigns/{campaign_id}/detail")
@@ -867,6 +949,8 @@ def get_admin_campaign_detail(
                     }
                 )
 
+    source_dataset = _build_campaign_source_dataset(c)
+
     return {
         "campaign": {
             "id": c.id,
@@ -880,8 +964,11 @@ def get_admin_campaign_detail(
             if c.sheet_last_synced_at
             else None,
             "sheet_sync_error": c.sheet_sync_error,
+            "source_type": source_dataset["source_type"],
+            "source_name": source_dataset["source_name"],
             "attachments": att_list,
         },
+        "source_dataset": source_dataset,
         "owner": {
             "id": owner.id,
             "name": owner.name,

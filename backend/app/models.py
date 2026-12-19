@@ -155,13 +155,16 @@ class Campaign(Base):
     # whole sequence lands in one conversation thread.
     thread_emails: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     attachments: Mapped[Optional[list]] = mapped_column(JSON)
-    # Two-Way Google Sheets Live Writeback metadata
+    # Two-Way Google Sheets Live Writeback & Source Dataset Snapshot metadata
     sheet_url: Mapped[Optional[str]] = mapped_column(Text)
     sheet_id: Mapped[Optional[str]] = mapped_column(String(255))
     sheet_gid: Mapped[Optional[str]] = mapped_column(String(64))
     sheet_sync_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     sheet_last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     sheet_sync_error: Mapped[Optional[str]] = mapped_column(Text)
+    source_type: Mapped[Optional[str]] = mapped_column(String(32))
+    source_name: Mapped[Optional[str]] = mapped_column(String(255))
+    source_data: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     user: Mapped[Optional["User"]] = relationship(back_populates="campaigns")

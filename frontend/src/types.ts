@@ -453,6 +453,9 @@ export interface MailMergeExecuteRequest {
   draft_id?: number | null;
   sheet_url?: string | null;
   sheet_sync_enabled?: boolean;
+  source_name?: string | null;
+  source_headers?: string[];
+  source_rows?: string[][];
   follow_ups?: MailMergeFollowUpStep[];
 }
 
@@ -756,7 +759,10 @@ export interface AdminMailMergeAuditItem {
   subject_preview?: string;
   steps_count?: number;
   thread_emails?: boolean;
+  sheet_url?: string | null;
   sheet_sync_enabled?: boolean;
+  source_type?: string | null;
+  source_name?: string | null;
   status: string;
   created_at: string;
   next_send_at?: string | null;
@@ -786,7 +792,18 @@ export interface AdminCampaignDetailResponse {
     sheet_sync_enabled: boolean;
     sheet_last_synced_at?: string | null;
     sheet_sync_error?: string | null;
+    source_type?: string | null;
+    source_name?: string | null;
     attachments: Array<{ filename: string; content_type: string; size?: number }>;
+  };
+  source_dataset?: {
+    source_type: string;
+    source_name: string;
+    sheet_url?: string | null;
+    headers: string[];
+    rows: string[][];
+    total_rows: number;
+    is_reconstructed?: boolean;
   };
   owner?: {
     id: number;
