@@ -137,8 +137,13 @@ def _schedule_local_task(delay_seconds: float, fn: Callable[..., Any], *args: An
 
 
 def execute_single_send_sync(send_id: int, enforce_rate_limits: bool = True) -> dict[str, Any]:
-    """Execute one ScheduledSend safely with matured daily & 25/hr rate-limit checks."""
-    from .campaigns.scheduler import send_one_now
+    """Execute one ScheduledSend safely with matured daily & 25/hr rate-limit checks,
+    preserving reserved daily quota for due follow-up sends."""
+    from .campaigns.scheduler import (
+        count_due_today_followups,
+        end_of_local_day_utc,
+        send_one_now,
+    )
     from .campaigns.window import is_in_window, next_in_window
     from .db import SessionLocal
     from .maturing import evaluate_user_maturity, user_sends_last_hour, user_sends_today
@@ -163,8 +168,16 @@ def execute_single_send_sync(send_id: int, enforce_rate_limits: bool = True) -> 
                 if camp_user is not None
                 else resolve_daily_send_cap(db)
             )
-            if user_sends_today(db, uid) >= d_cap:
-                s_row.send_at = next_in_window(datetime.utcnow() + timedelta(hours=16), db=db)
+            sent_today = user_sends_today(db, uid)
+            is_followup = bool(s_row.step and s_row.step.order > 0)
+            end_today = end_of_local_day_utc(db)
+            reserved_fu = (
+                0
+                if is_followup
+                else count_due_today_followups(db, uid, end_today_utc=end_today)
+            )
+            if sent_today + reserved_fu >= d_cap:
+                s_row.send_at = next_in_window(end_today + timedelta(minutes=1), db=db)
                 db.commit()
                 return {"send_id": send_id, "outcome": "deferred_daily_cap"}
             if user_sends_last_hour(db, uid) >= hourly_cap:

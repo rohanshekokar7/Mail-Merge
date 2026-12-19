@@ -77,10 +77,26 @@ def set_enrollment_stage(
     enrollment.stage = new_stage
     _log_stage_change(db, enrollment.contact, old, new_stage, enrollment=enrollment)
     if new_stage == RecipientStage.replied:
-        # Replied is terminal for the enrollment.
+        # Replied is terminal for the enrollment (and any multi-email sibling on the same row).
         enrollment.status = EnrollmentStatus.stopped
         enrollment.stopped_reason = reason or "replied"
         _skip_pending_sends(db, enrollment.id, enrollment.stopped_reason)
+
+        person_group = (enrollment.contact.custom_fields or {}).get("_person_group")
+        if person_group:
+            siblings = db.scalars(
+                select(Enrollment).where(
+                    Enrollment.campaign_id == enrollment.campaign_id,
+                    Enrollment.id != enrollment.id,
+                    Enrollment.status == EnrollmentStatus.active,
+                )
+            ).all()
+            for sib in siblings:
+                sib_cf = (sib.contact.custom_fields or {}) if sib.contact else {}
+                if sib_cf.get("_person_group") == person_group:
+                    sib.status = EnrollmentStatus.stopped
+                    sib.stopped_reason = "replied_on_alternate_email"
+                    _skip_pending_sends(db, sib.id, "replied on alternate email")
 
 
 def set_stage(
@@ -95,7 +111,9 @@ def set_stage(
     old = contact.stage
     contact.stage = new_stage
     _log_stage_change(db, contact, old, new_stage)
-    if new_stage in TERMINAL:
+    if new_stage in TERMINAL or (
+        reason == "manual" and new_stage in {ContactStage.replied, ContactStage.interested}
+    ):
         stop_active_enrollments(db, contact, reason or new_stage.value)
 
 

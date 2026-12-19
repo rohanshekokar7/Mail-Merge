@@ -14,7 +14,7 @@ from ..settings_store import resolve_scheduling
 from .window import next_in_window
 
 
-def _jittered_send_at(base: datetime, db) -> datetime:
+def _jittered_send_at(base: datetime, db, floor_utc: datetime | None = None) -> datetime:
     sched = resolve_scheduling(db)
     n = sched["at_jitter_minutes"]
     if n > 0:
@@ -23,7 +23,7 @@ def _jittered_send_at(base: datetime, db) -> datetime:
     # next_in_window returns its input unchanged when it falls inside the
     # window, so without this floor a negative jitter would yield a past
     # send_at that the tick picks up immediately.
-    now = datetime.utcnow()
+    now = floor_utc or datetime.utcnow()
     if base < now:
         base = now
     # Roll forward to next in-window slot if outside business hours.
@@ -123,7 +123,15 @@ def schedule_first_step_for_unscheduled(db: Session, campaign: Campaign) -> int:
     return scheduled
 
 
-def enqueue_next_step(db: Session, enrollment: Enrollment, current_step: CampaignStep) -> bool:
+def enqueue_next_step(
+    db: Session,
+    enrollment: Enrollment,
+    current_step: CampaignStep,
+    anchor_time: datetime | None = None,
+) -> bool:
+    """Enqueue the next follow-up step for this individual recipient anchored strictly
+    to this recipient's own previous step send timestamp (`anchor_time`), never waiting
+    for the rest of a multi-day campaign batch to finish."""
     next_step = db.scalar(
         select(CampaignStep).where(
             CampaignStep.campaign_id == current_step.campaign_id,
@@ -133,7 +141,20 @@ def enqueue_next_step(db: Session, enrollment: Enrollment, current_step: Campaig
     if not next_step:
         enrollment.status = EnrollmentStatus.completed
         return False
-    send_at = _jittered_send_at(datetime.utcnow() + timedelta(days=next_step.day_offset), db)
+
+    existing_next = db.scalar(
+        select(ScheduledSend.id).where(
+            ScheduledSend.enrollment_id == enrollment.id,
+            ScheduledSend.step_id == next_step.id,
+            ScheduledSend.status.in_([SendStatus.pending, SendStatus.sent]),
+        )
+    )
+    if existing_next:
+        return False
+
+    base_anchor = anchor_time or datetime.utcnow()
+    target_utc = base_anchor + timedelta(days=max(1, int(next_step.day_offset or 1)))
+    send_at = _jittered_send_at(target_utc, db, floor_utc=base_anchor)
     db.add(ScheduledSend(
         enrollment_id=enrollment.id,
         step_id=next_step.id,

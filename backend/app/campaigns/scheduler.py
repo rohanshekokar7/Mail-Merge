@@ -13,14 +13,14 @@ from sqlalchemy.orm import Session
 from ..db import SessionLocal
 from ..config import settings
 from ..models import (
-    ScheduledSend, SendStatus, Enrollment, EnrollmentStatus, ContactStage,
-    Event, EventType, CampaignStatus,
+    Campaign, CampaignStep, Contact, ScheduledSend, SendStatus,
+    Enrollment, EnrollmentStatus, ContactStage, Event, EventType, CampaignStatus,
 )
 from ..crm.stages import auto_advance_on_event
 from .render import render_email, render_subject
 from .enroll import enqueue_next_step
 from ..gmail.send import send_email
-from ..gmail.replies import poll_replies
+from ..gmail.replies import poll_replies, poll_replies_if_stale
 from ..gmail.sheets import enqueue_campaign_sheet_sync
 from ..backup import backup_job
 from .window import is_in_window, next_in_window
@@ -46,14 +46,136 @@ logger = logging.getLogger(__name__)
 
 SKIP_RECIPIENT_STAGES = {RecipientStage.replied}
 SKIP_CONTACT_STAGES = {ContactStage.registered, ContactStage.lost}
+SKIP_FOLLOWUP_CONTACT_STAGES = {
+    ContactStage.replied,
+    ContactStage.interested,
+    ContactStage.registered,
+    ContactStage.lost,
+}
+
+
+def has_recipient_replied_for_followup(
+    db: Session, enrollment: Enrollment
+) -> tuple[bool, str]:
+    """Strictly verify whether a recipient (or any alternate email on the same spreadsheet row
+    in this campaign) has already replied before dispatching any follow-up step."""
+    contact = enrollment.contact
+    if enrollment.stage in SKIP_RECIPIENT_STAGES:
+        return True, f"recipient stage={enrollment.stage.value}"
+    if contact and contact.stage in SKIP_FOLLOWUP_CONTACT_STAGES:
+        return True, f"contact stage={contact.stage.value}"
+
+    # Direct reply event on any send of this enrollment
+    enr_reply = db.scalar(
+        select(Event.id)
+        .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+        .where(
+            ScheduledSend.enrollment_id == enrollment.id,
+            Event.type == EventType.replied,
+        )
+        .limit(1)
+    )
+    if enr_reply is not None:
+        return True, "reply event recorded on campaign thread"
+
+    # Any reply event from this contact since enrollment began
+    if contact is not None:
+        contact_reply_q = select(Event.id).where(
+            Event.contact_id == contact.id,
+            Event.type == EventType.replied,
+        )
+        if enrollment.enrolled_at is not None:
+            contact_reply_q = contact_reply_q.where(
+                Event.created_at >= enrollment.enrolled_at
+            )
+        if db.scalar(contact_reply_q.limit(1)) is not None:
+            return True, "contact replied after enrollment"
+
+    # Multi-email row check: if same person replied on an alternate email in this campaign, skip follow-ups
+    person_group = (contact.custom_fields or {}).get("_person_group") if contact else None
+    if person_group:
+        siblings = db.scalars(
+            select(Enrollment).where(
+                Enrollment.campaign_id == enrollment.campaign_id,
+                Enrollment.id != enrollment.id,
+            )
+        ).all()
+        for sib in siblings:
+            sib_contact = sib.contact
+            sib_cf = (sib_contact.custom_fields or {}) if sib_contact else {}
+            if sib_cf.get("_person_group") != person_group:
+                continue
+            if sib.stage in SKIP_RECIPIENT_STAGES or sib.stopped_reason == "replied":
+                return True, "recipient replied via alternate email on same row"
+            if sib_contact and sib_contact.stage in SKIP_FOLLOWUP_CONTACT_STAGES:
+                return True, f"alternate email stage={sib_contact.stage.value}"
+            sib_ev = db.scalar(
+                select(Event.id)
+                .join(ScheduledSend, Event.send_id == ScheduledSend.id)
+                .where(
+                    ScheduledSend.enrollment_id == sib.id,
+                    Event.type == EventType.replied,
+                )
+                .limit(1)
+            )
+            if sib_ev is not None:
+                return True, "reply event recorded on alternate email"
+
+    return False, ""
+
+
+def end_of_local_day_utc(db: Session, now_utc: datetime | None = None) -> datetime:
+    """Return naive UTC timestamp corresponding to 23:59:59.999999 of the current local day."""
+    sched = resolve_scheduling(db)
+    tz = ZoneInfo(sched["timezone"])
+    base = now_utc or datetime.utcnow()
+    aware = base.replace(tzinfo=timezone.utc) if base.tzinfo is None else base.astimezone(timezone.utc)
+    local_end = aware.astimezone(tz).replace(hour=23, minute=59, second=59, microsecond=999999)
+    return local_end.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def count_due_today_followups(
+    db: Session,
+    user_id: int | None,
+    end_today_utc: datetime | None = None,
+) -> int:
+    """Count eligible pending follow-up sends (step.order >= 1) scheduled on or before the end
+    of today so Step-1 cold queue batches never starve Day-N follow-ups out of today's daily quota."""
+    cutoff = end_today_utc or end_of_local_day_utc(db)
+    q = (
+        select(func.count(ScheduledSend.id))
+        .join(CampaignStep, ScheduledSend.step_id == CampaignStep.id)
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .join(Campaign, Enrollment.campaign_id == Campaign.id)
+        .join(Contact, Enrollment.contact_id == Contact.id)
+        .where(
+            ScheduledSend.status == SendStatus.pending,
+            CampaignStep.order >= 1,
+            ScheduledSend.send_at <= cutoff,
+            Campaign.status == CampaignStatus.active,
+            Enrollment.status == EnrollmentStatus.active,
+            Enrollment.stage.not_in(list(SKIP_RECIPIENT_STAGES)),
+            Contact.unsubscribed.is_(False),
+            Contact.stage.not_in(list(SKIP_FOLLOWUP_CONTACT_STAGES)),
+        )
+    )
+    if user_id is None:
+        q = q.where(Campaign.user_id.is_(None))
+    else:
+        q = q.where(Campaign.user_id == user_id)
+    return int(db.scalar(q) or 0)
 
 
 def _thread_context(
-    db: Session, enrollment: Enrollment
+    db: Session,
+    enrollment: Enrollment,
+    current_step: CampaignStep | None = None,
 ) -> tuple[str | None, str | None, str | None, str | None]:
     """Threading info for the next send in this enrollment.
 
     Returns (in_reply_to, references, subject_override, gmail_thread_id).
+    Preserves custom personalized follow-up subject templates when explicitly differed
+    from the auto-generated `Re: <step_0_subject_template>`.
     """
     if not enrollment.campaign.thread_emails:
         return None, None, None, None
@@ -72,11 +194,24 @@ def _thread_context(
         return None, None, None, None
 
     root = prior[0]
-    root_subject = root.sent_subject or render_subject(root.step.template, enrollment.contact)
-    if not root_subject.lstrip().lower().startswith("re:"):
-        root_subject = f"Re: {root_subject}"
     root_thread_id = next((p.gmail_thread_id for p in prior if p.gmail_thread_id), None)
-    return ids[-1], " ".join(ids), root_subject, root_thread_id
+
+    use_root_subject = True
+    if current_step is not None and current_step.order > 0 and current_step.template is not None:
+        cur_raw = (current_step.template.subject_template or "").strip()
+        root_raw = (root.step.template.subject_template or "").strip() if root.step and root.step.template else ""
+        default_re = f"re: {root_raw}".lower()
+        if cur_raw and cur_raw.lower() != default_re and cur_raw.lower() != root_raw.lower():
+            use_root_subject = False
+
+    subject_override: str | None = None
+    if use_root_subject:
+        root_subject = root.sent_subject or render_subject(root.step.template, enrollment.contact)
+        if not root_subject.lstrip().lower().startswith("re:"):
+            root_subject = f"Re: {root_subject}"
+        subject_override = root_subject
+
+    return ids[-1], " ".join(ids), subject_override, root_thread_id
 
 
 def _sends_today(db: Session) -> int:
@@ -89,13 +224,21 @@ def _sends_today(db: Session) -> int:
     ) or 0
 
 
-def tick_send_queue() -> None:
+def tick_send_queue(now_override: datetime | None = None) -> None:
     # Respect the business-hours sending window. Pending sends are left untouched
     # and will be picked up on the next in-window tick.
     sched = resolve_scheduling()
     if sched["enabled"]:
         tz = ZoneInfo(sched["timezone"])
-        now_local = datetime.now(tz)
+        if now_override is not None:
+            aware_now = (
+                now_override.replace(tzinfo=timezone.utc)
+                if now_override.tzinfo is None
+                else now_override.astimezone(timezone.utc)
+            )
+            now_local = aware_now.astimezone(tz)
+        else:
+            now_local = datetime.now(tz)
         if sched["weekdays_only"] and now_local.weekday() >= 5:
             logger.debug("send tick skipped: weekend in %s", sched["timezone"])
             return
@@ -109,57 +252,96 @@ def tick_send_queue() -> None:
 
     db: Session = SessionLocal()
     try:
-        now = datetime.utcnow()
+        now = (
+            now_override.astimezone(timezone.utc).replace(tzinfo=None)
+            if (now_override is not None and now_override.tzinfo is not None)
+            else (now_override or datetime.utcnow())
+        )
         hourly_cap = max(1, settings.HOURLY_SEND_CAP)
+        end_today_utc = end_of_local_day_utc(db, now_utc=now)
+        tomorrow_window_seed = end_today_utc + timedelta(minutes=1)
 
-        # Fetch due pending sends; evaluate per-user daily maturity & hourly 25/hr cap
+        # Fetch due pending sends, prioritizing Follow-Ups (CampaignStep.order >= 1) ahead
+        # of remaining Step-1 cold sends so Day-1 recipients ALWAYS receive their Day-4
+        # follow-up on Day 4 even while a 600-recipient campaign is still mid-flight.
         candidates = db.scalars(
             select(ScheduledSend)
+            .join(CampaignStep, ScheduledSend.step_id == CampaignStep.id)
             .where(ScheduledSend.send_at <= now, ScheduledSend.status == SendStatus.pending)
-            .order_by(ScheduledSend.send_at.asc())
-            .limit(max(25, settings.MAX_SENDS_PER_TICK * 5))
+            .order_by(CampaignStep.order.desc(), ScheduledSend.send_at.asc())
+            .limit(max(50, settings.MAX_SENDS_PER_TICK * 10))
         ).all()
         if not candidates:
             return
 
-        user_budget_cache: dict[int | None, list[int]] = {}  # uid -> [rem_today, rem_hour]
+        # Fresh reply sync before evaluating follow-ups so recent replies are never missed
+        if any(cand.step and cand.step.order > 0 for cand in candidates) and now_override is None:
+            try:
+                poll_replies_if_stale(db, min_interval_seconds=20)
+            except Exception as exc:
+                logger.debug("Pre-followup reply poll check warning: %s", exc)
+
+        # uid -> [rem_day, rem_hr, reserved_followups_due_today]
+        user_budget_cache: dict[int | None, list[int]] = {}
+        aware_ref = now.replace(tzinfo=timezone.utc)
 
         def _get_budget(camp_user) -> list[int]:
             uid = camp_user.id if camp_user else None
             if uid not in user_budget_cache:
                 d_cap = (
-                    evaluate_user_maturity(db, camp_user)
+                    evaluate_user_maturity(db, camp_user, now_utc=aware_ref)
                     if camp_user is not None
                     else resolve_daily_send_cap(db)
                 )
-                s_today = user_sends_today(db, uid)
-                s_hour = user_sends_last_hour(db, uid)
+                s_today = user_sends_today(db, uid, now_utc=aware_ref)
+                s_hour = user_sends_last_hour(db, uid, now_utc=aware_ref)
                 rem_day = max(0, d_cap - s_today)
                 rem_hr = max(0, min(rem_day, hourly_cap - s_hour))
-                user_budget_cache[uid] = [rem_day, rem_hr]
+                reserved_fu = count_due_today_followups(db, uid, end_today_utc=end_today_utc)
+                user_budget_cache[uid] = [rem_day, rem_hr, reserved_fu]
             return user_budget_cache[uid]
 
         pending: list[ScheduledSend] = []
-        deferred_any = False
+        mutated_any = False
         for cand in candidates:
-            camp = cand.enrollment.campaign
+            enrollment = cand.enrollment
+            camp = enrollment.campaign
+            step = cand.step
+            is_followup = bool(step and step.order > 0)
             budget = _get_budget(camp.user)
-            if budget[0] <= 0:
-                # Daily matured limit reached: defer to next day's office window
-                cand.send_at = next_in_window(now + timedelta(hours=16), db=db)
-                deferred_any = True
+
+            # Fast pre-filter for follow-ups whose recipient already replied (frees reserved quota!)
+            if is_followup:
+                replied_flag, rep_reason = has_recipient_replied_for_followup(db, enrollment)
+                if replied_flag:
+                    cand.status = SendStatus.skipped
+                    cand.error = f"skipped: {rep_reason}"
+                    if enrollment.status == EnrollmentStatus.active:
+                        enrollment.status = EnrollmentStatus.stopped
+                        enrollment.stopped_reason = "replied"
+                    budget[2] = max(0, budget[2] - 1)
+                    mutated_any = True
+                    continue
+
+            # For Step-1 cold sends, protect daily quota reserved for follow-ups due later today!
+            effective_rem_day = budget[0] if is_followup else max(0, budget[0] - budget[2])
+            if effective_rem_day <= 0:
+                cand.send_at = next_in_window(tomorrow_window_seed, db=db)
+                mutated_any = True
                 continue
             if budget[1] <= 0:
-                # Hourly safe limit (25/hr) reached: defer by 60 minutes
+                # Hourly safe limit (25/hr) reached: defer by 60 minutes within office hours
                 cand.send_at = next_in_window(now + timedelta(minutes=60), db=db)
-                deferred_any = True
+                mutated_any = True
                 continue
             if len(pending) < settings.MAX_SENDS_PER_TICK:
                 pending.append(cand)
                 budget[0] -= 1
                 budget[1] -= 1
+                if is_followup:
+                    budget[2] = max(0, budget[2] - 1)
 
-        if deferred_any:
+        if mutated_any:
             db.commit()
         if not pending:
             return
@@ -177,14 +359,23 @@ def tick_send_queue() -> None:
                 contact = enrollment.contact
                 campaign = enrollment.campaign
 
+                step = s.step
                 reasons = []
                 if contact.unsubscribed:
                     reasons.append("contact unsubscribed")
-                if enrollment.stage in SKIP_RECIPIENT_STAGES:
-                    reasons.append(f"recipient stage={enrollment.stage.value}")
-                if contact.stage in SKIP_CONTACT_STAGES:
-                    reasons.append(f"contact stage={contact.stage.value}")
-                if enrollment.status == EnrollmentStatus.stopped:
+                if step and step.order > 0:
+                    rep_flag, rep_reason = has_recipient_replied_for_followup(db, enrollment)
+                    if rep_flag:
+                        reasons.append(rep_reason)
+                        if enrollment.status == EnrollmentStatus.active:
+                            enrollment.status = EnrollmentStatus.stopped
+                            enrollment.stopped_reason = "replied"
+                else:
+                    if enrollment.stage in SKIP_RECIPIENT_STAGES:
+                        reasons.append(f"recipient stage={enrollment.stage.value}")
+                    if contact.stage in SKIP_CONTACT_STAGES:
+                        reasons.append(f"contact stage={contact.stage.value}")
+                if enrollment.status == EnrollmentStatus.stopped and not reasons:
                     reasons.append(f"enrollment status={enrollment.status.value}")
                 if campaign.status != CampaignStatus.active:
                     reasons.append(f"campaign status={campaign.status.value}")
@@ -194,7 +385,6 @@ def tick_send_queue() -> None:
                     db.commit()
                     continue
 
-                step = s.step
                 if (
                     step.order > 0
                     and getattr(step, "condition", "no_reply") == "not_opened"
@@ -202,13 +392,13 @@ def tick_send_queue() -> None:
                 ):
                     s.status = SendStatus.skipped
                     s.error = "skipped: recipient already opened (condition=not_opened)"
-                    enqueue_next_step(db, enrollment, step)
+                    enqueue_next_step(db, enrollment, step, anchor_time=now)
                     db.commit()
                     continue
                 template = step.template
                 subject, body, fmt = render_email(db, template, contact, s)
                 in_reply_to, references, subject_override, prior_thread_id = _thread_context(
-                    db, enrollment
+                    db, enrollment, current_step=step
                 )
                 if subject_override is not None:
                     subject = subject_override
@@ -236,7 +426,7 @@ def tick_send_queue() -> None:
                 s.gmail_thread_id = thread_id
                 s.sent_subject = subject
                 s.status = SendStatus.sent
-                s.sent_at = datetime.utcnow()
+                s.sent_at = now
 
                 db.add(Event(
                     contact_id=contact.id,
@@ -246,7 +436,7 @@ def tick_send_queue() -> None:
                 ))
 
                 auto_advance_on_event(db, contact, EventType.sent, enrollment=enrollment)
-                enqueue_next_step(db, enrollment, step)
+                enqueue_next_step(db, enrollment, step, anchor_time=s.sent_at)
 
                 db.commit()
                 record_hourly_send_timestamp(
@@ -304,15 +494,30 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
         enrollment = s.enrollment
         contact = enrollment.contact
         campaign = enrollment.campaign
+        step = s.step
+
+        if step and step.order > 0:
+            try:
+                poll_replies_if_stale(db, min_interval_seconds=20)
+            except Exception as exc:
+                logger.debug("Pre-followup reply poll check warning: %s", exc)
 
         reasons = []
         if contact.unsubscribed:
             reasons.append("contact unsubscribed")
-        if enrollment.stage in SKIP_RECIPIENT_STAGES:
-            reasons.append(f"recipient stage={enrollment.stage.value}")
-        if contact.stage in SKIP_CONTACT_STAGES:
-            reasons.append(f"contact stage={contact.stage.value}")
-        if enrollment.status == EnrollmentStatus.stopped:
+        if step and step.order > 0:
+            rep_flag, rep_reason = has_recipient_replied_for_followup(db, enrollment)
+            if rep_flag:
+                reasons.append(rep_reason)
+                if enrollment.status == EnrollmentStatus.active:
+                    enrollment.status = EnrollmentStatus.stopped
+                    enrollment.stopped_reason = "replied"
+        else:
+            if enrollment.stage in SKIP_RECIPIENT_STAGES:
+                reasons.append(f"recipient stage={enrollment.stage.value}")
+            if contact.stage in SKIP_CONTACT_STAGES:
+                reasons.append(f"contact stage={contact.stage.value}")
+        if enrollment.status == EnrollmentStatus.stopped and not reasons:
             reasons.append(f"enrollment status={enrollment.status.value}")
         if campaign.status != CampaignStatus.active:
             reasons.append(f"campaign status={campaign.status.value}")
@@ -324,7 +529,6 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
             return s
 
         try:
-            step = s.step
             if (
                 step.order > 0
                 and getattr(step, "condition", "no_reply") == "not_opened"
@@ -332,13 +536,13 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
             ):
                 s.status = SendStatus.skipped
                 s.error = "skipped: recipient already opened (condition=not_opened)"
-                enqueue_next_step(db, enrollment, step)
+                enqueue_next_step(db, enrollment, step, anchor_time=datetime.utcnow())
                 db.commit()
                 return s
             template = step.template
             subject, body, fmt = render_email(db, template, contact, s)
             in_reply_to, references, subject_override, prior_thread_id = _thread_context(
-                db, enrollment
+                db, enrollment, current_step=step
             )
             if subject_override is not None:
                 subject = subject_override
@@ -376,7 +580,7 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
             ))
 
             auto_advance_on_event(db, contact, EventType.sent, enrollment=enrollment)
-            enqueue_next_step(db, enrollment, step)
+            enqueue_next_step(db, enrollment, step, anchor_time=s.sent_at)
 
             db.commit()
             record_hourly_send_timestamp(campaign.user_id, member_id=f"send:{s.id}")
