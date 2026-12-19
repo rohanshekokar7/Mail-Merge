@@ -9,6 +9,8 @@ import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -185,6 +187,7 @@ class VerifyRecipientsPayload(BaseModel):
 def verify_recipients_endpoint(payload: VerifyRecipientsPayload):
     """Pre-flight verification for bulk recipients.
     Detects syntax flaws, dead domains without MX records, common typos, and duplicates.
+    Automatically expands comma/semicolon-separated multi-email entries.
     """
     if not payload.recipients:
         return {
@@ -199,12 +202,28 @@ def verify_recipients_endpoint(payload: VerifyRecipientsPayload):
             "undeliverable": [],
             "duplicates": [],
         }
-    return verify_recipients_list(payload.recipients)
+    expanded: list[dict[str, Any]] = []
+    for item in payload.recipients:
+        raw_em = str(item.get("email") or "").strip()
+        all_ems = _extract_all_emails_from_cell(raw_em)
+        if len(all_ems) > 1:
+            for em in all_ems:
+                clone = dict(item)
+                clone["email"] = em
+                expanded.append(clone)
+        else:
+            expanded.append(item)
+    return verify_recipients_list(expanded)
 
 
-_EMAIL_CELL_RE = re.compile(r"([a-zA-Z0-9_.+\-]+@[a-zA-Z0-9\-]+\.[a-zA-Z0-9.\-]+)")
+_EMAIL_CELL_RE = re.compile(r"([a-zA-Z0-9_.+\-]+@[a-zA-Z0-9\-]+(?:\.[a-zA-Z0-9\-]+)+)")
+_CC_BCC_HEADER_RE = re.compile(r"^(?:cc|bcc|cc[\-_ ]?e?mail|bcc[\-_ ]?e?mail)s?$", re.IGNORECASE)
+_EMAIL_HEADER_RE = re.compile(
+    r"(?:e[\-_ ]?mail|\bmail(?:[\-_ ]?\d+|\b)|email\d+|mail\d+|primary[\-_ ]?mail|secondary[\-_ ]?mail|alt(?:ernate)?[\-_ ]?mail)",
+    re.IGNORECASE,
+)
 _HEADER_KEYWORDS_RE = re.compile(
-    r"\b(email|e-mail|mail|name|company|organization|org|poc|contact|role|title|designation|phone|linkedin|website|city|college)\b",
+    r"\b(email|e-mail|mail|email1|email2|email3|name|company|organization|org|poc|contact|role|title|designation|phone|linkedin|website|city|college)\b",
     re.IGNORECASE,
 )
 
@@ -215,14 +234,24 @@ def _normalize_tag_key(header: str, fallback_idx: int = 0) -> str:
     return cleaned or f"column_{fallback_idx + 1}"
 
 
-def _extract_email_from_cell(raw: str) -> str:
+def _extract_all_emails_from_cell(raw: str) -> list[str]:
+    """Extract all valid email addresses from a single cell (comma, semicolon, slash, space, newline, or RFC <addr> separated)."""
     if not raw:
-        return ""
-    val = raw.strip().strip("\"'")
-    if " " not in val and "@" in val and "." in val.partition("@")[2]:
-        return val
-    m = _EMAIL_CELL_RE.search(val)
-    return m.group(1).strip() if m else ""
+        return []
+    matches = _EMAIL_CELL_RE.findall(str(raw))
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in matches:
+        clean = m.strip().strip(".,;:").lower()
+        if clean and "@" in clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+def _extract_email_from_cell(raw: str) -> str:
+    found = _extract_all_emails_from_cell(raw)
+    return found[0] if found else ""
 
 
 def _build_google_sheet_csv_urls(raw_url: str) -> tuple[list[str], str, Optional[str]]:
@@ -290,47 +319,114 @@ def _extract_filename_from_disposition(content_disp: str) -> Optional[str]:
     return name.strip() or None
 
 
-def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
-    cleaned_text = csv_text.lstrip("\ufeff").strip()
-    if not cleaned_text:
-        raise HTTPException(400, "The Google Sheet appears to be empty.")
+def _col_letters_to_index(cell_ref: str) -> int:
+    letters = "".join(ch for ch in cell_ref if ch.isalpha()).upper()
+    if not letters:
+        return 0
+    idx = 0
+    for ch in letters:
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return max(0, idx - 1)
 
-    sample = "\n".join(cleaned_text.splitlines()[:10])
-    delimiter = ","
+
+def _parse_xlsx_bytes_to_rows(raw_bytes: bytes) -> list[list[str]]:
+    """Parse an Excel .xlsx workbook into a 2D list of string cells using Python stdlib zipfile + XML."""
     try:
-        sniffed = csv.Sniffer().sniff(sample, delimiters=",\t;")
-        delimiter = sniffed.delimiter
-    except Exception:
-        delimiter = ","
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except Exception as exc:
+        raise HTTPException(400, f"Invalid Excel (.xlsx) file: {exc}") from exc
 
-    reader = csv.reader(io.StringIO(cleaned_text), delimiter=delimiter)
-    non_empty_rows: list[list[str]] = []
-    for raw_row in reader:
-        trimmed = [cell.strip() for cell in raw_row]
-        if any(trimmed):
-            non_empty_rows.append(trimmed)
+    with zf:
+        names = set(zf.namelist())
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in ss_root.iter():
+                if si.tag.endswith("}si") or si.tag == "si":
+                    parts: list[str] = []
+                    for t_el in si.iter():
+                        if (t_el.tag.endswith("}t") or t_el.tag == "t") and t_el.text:
+                            parts.append(t_el.text)
+                    shared_strings.append("".join(parts))
 
+        sheet_paths = sorted(
+            (n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")),
+            key=lambda p: int(m.group(1)) if (m := re.search(r"sheet(\d+)\.xml$", p)) else 9999,
+        )
+        if not sheet_paths:
+            raise HTTPException(400, "No worksheets found inside the Excel (.xlsx) file.")
+
+        for sp in sheet_paths:
+            ws_root = ET.fromstring(zf.read(sp))
+            rows_out: list[list[str]] = []
+            for row_el in ws_root.iter():
+                if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
+                    continue
+                row_cells: dict[int, str] = {}
+                max_col = -1
+                next_col = 0
+                for c_el in row_el:
+                    if not (c_el.tag.endswith("}c") or c_el.tag == "c"):
+                        continue
+                    ref = c_el.attrib.get("r", "")
+                    c_idx = _col_letters_to_index(ref) if ref else next_col
+                    next_col = c_idx + 1
+                    max_col = max(max_col, c_idx)
+                    c_type = c_el.attrib.get("t", "")
+                    val_str = ""
+                    if c_type == "inlineStr":
+                        parts = [
+                            t_el.text
+                            for t_el in c_el.iter()
+                            if (t_el.tag.endswith("}t") or t_el.tag == "t") and t_el.text
+                        ]
+                        val_str = "".join(parts)
+                    else:
+                        v_el = next(
+                            (ch for ch in c_el if ch.tag.endswith("}v") or ch.tag == "v"),
+                            None,
+                        )
+                        raw_v = (v_el.text or "") if v_el is not None else ""
+                        if c_type == "s":
+                            try:
+                                s_idx = int(raw_v)
+                                val_str = shared_strings[s_idx] if 0 <= s_idx < len(shared_strings) else ""
+                            except Exception:
+                                val_str = raw_v
+                        else:
+                            val_str = raw_v
+                    row_cells[c_idx] = val_str.strip()
+
+                if max_col >= 0:
+                    built = [row_cells.get(i, "") for i in range(max_col + 1)]
+                    if any(built):
+                        rows_out.append(built)
+            if rows_out:
+                return rows_out
+        return []
+
+
+def _parse_tabular_grid(non_empty_rows: list[list[str]], sheet_title: str) -> dict[str, Any]:
+    """Auto-detect headers, multi-email cells (comma/semicolon/newline), and multiple email columns (email1, email2, email3, etc.)."""
     if not non_empty_rows:
-        raise HTTPException(400, "The Google Sheet contains no data rows.")
+        raise HTTPException(400, "The uploaded sheet contains no data rows.")
 
     max_cols = max(len(r) for r in non_empty_rows)
     padded_rows = [r + [""] * (max_cols - len(r)) for r in non_empty_rows]
 
     # Check if row 0 itself already contains an email (headerless sheet)
-    row0_has_email = any(bool(_extract_email_from_cell(c)) for c in padded_rows[0])
-    header_idx = 0
+    row0_email_cols = [
+        idx for idx, c in enumerate(padded_rows[0]) if bool(_extract_all_emails_from_cell(c))
+    ]
 
-    if row0_has_email:
-        # Synthesize headers when user omitted a header row
+    if row0_email_cols:
         headers = []
-        email_col_guess = next(
-            (idx for idx, c in enumerate(padded_rows[0]) if _extract_email_from_cell(c)),
-            0,
-        )
         name_assigned = False
+        email_seq = 0
         for idx in range(max_cols):
-            if idx == email_col_guess:
-                headers.append("Email")
+            if idx in row0_email_cols:
+                email_seq += 1
+                headers.append("Email" if len(row0_email_cols) == 1 else f"Email {email_seq}")
             elif not name_assigned:
                 headers.append("Name")
                 name_assigned = True
@@ -338,23 +434,22 @@ def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
                 headers.append(f"Column {idx + 1}")
         data_rows = padded_rows
     else:
-        # Auto-detect true header row (handles sheets with title banner rows at top)
         best_idx = 0
         best_score = -1
         scan_limit = min(10, len(padded_rows) - 1)
         for idx in range(max(1, scan_limit)):
             cand = padded_rows[idx]
-            if any(bool(_extract_email_from_cell(c)) for c in cand):
+            if any(bool(_extract_all_emails_from_cell(c)) for c in cand):
                 continue
             non_blank_cells = sum(1 for c in cand if c)
             keyword_hits = sum(1 for c in cand if _HEADER_KEYWORDS_RE.search(c))
             next_rows = padded_rows[idx + 1 : idx + 8]
             next_has_emails = sum(
-                1 for nr in next_rows if any(bool(_extract_email_from_cell(c)) for c in nr)
+                1 for nr in next_rows if any(bool(_extract_all_emails_from_cell(c)) for c in nr)
             )
             score = (keyword_hits * 5) + (non_blank_cells * 2) + (next_has_emails * 3)
             if idx == 0:
-                score += 2  # slight tie-breaker preference for first row
+                score += 2
             if score > best_score:
                 best_score = score
                 best_idx = idx
@@ -363,14 +458,13 @@ def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
         raw_headers = padded_rows[header_idx]
         data_rows = padded_rows[header_idx + 1 :]
 
-        # Trim trailing columns that are completely empty in both header and data
         used_col_indices = [
             col_i
             for col_i in range(max_cols)
             if raw_headers[col_i] or any(dr[col_i] for dr in data_rows)
         ]
         if not used_col_indices:
-            raise HTTPException(400, "No usable columns found in Google Sheet.")
+            raise HTTPException(400, "No usable columns found in the sheet.")
 
         headers = []
         seen_headers: dict[str, int] = {}
@@ -389,53 +483,51 @@ def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
     if not data_rows:
         raise HTTPException(
             400,
-            "Google Sheet has column headers, but no contact rows were found below them.",
+            "Sheet has column headers, but no contact rows were found below them.",
         )
 
     num_cols = len(headers)
 
-    # Auto-detect email column by header name + cell value verification
+    # Detect ALL email columns (email, email1, email2, email3, secondary email, or columns containing email values)
     email_hits_per_col = [
-        sum(1 for dr in data_rows if bool(_extract_email_from_cell(dr[c_i])))
+        sum(1 for dr in data_rows if bool(_extract_all_emails_from_cell(dr[c_i])))
         for c_i in range(num_cols)
     ]
-    best_value_email_col = (
-        max(range(num_cols), key=lambda i: email_hits_per_col[i])
-        if any(h > 0 for h in email_hits_per_col)
-        else -1
-    )
+    non_empty_per_col = [
+        sum(1 for dr in data_rows if dr[c_i].strip())
+        for c_i in range(num_cols)
+    ]
 
-    email_idx = next(
-        (
-            i
-            for i, h in enumerate(headers)
-            if re.match(
-                r"^(email|e-mail|mail|email_id|email_address|e_mail|work_email|official_email|contact_email|recipient_email)$",
-                h.strip(),
-                re.IGNORECASE,
-            )
-        ),
-        -1,
-    )
-    if email_idx == -1:
-        email_idx = next(
-            (i for i, h in enumerate(headers) if re.search(r"email|\bmail\b", h, re.IGNORECASE)),
-            -1,
+    email_col_indices: list[int] = []
+    for c_i, h in enumerate(headers):
+        if _CC_BCC_HEADER_RE.match(h.strip()):
+            continue
+        header_is_email = bool(_EMAIL_HEADER_RE.search(h))
+        hits = email_hits_per_col[c_i]
+        non_empty = non_empty_per_col[c_i]
+        value_ratio = (hits / non_empty) if non_empty > 0 else 0.0
+        if (header_is_email and hits > 0) or (hits > 0 and value_ratio >= 0.2):
+            email_col_indices.append(c_i)
+
+    if not email_col_indices:
+        best_value_email_col = (
+            max(range(num_cols), key=lambda i: email_hits_per_col[i])
+            if any(h > 0 for h in email_hits_per_col)
+            else 0
         )
-    # If header-matched column actually has 0 emails while another column has real emails, trust the data!
-    if (email_idx == -1 or email_hits_per_col[email_idx] == 0) and best_value_email_col != -1:
-        email_idx = best_value_email_col
-    if email_idx == -1:
-        email_idx = 0
+        email_col_indices = [best_value_email_col]
 
-    # Auto-detect name column
+    primary_email_idx = email_col_indices[0]
+    email_col_set = set(email_col_indices)
+
+    # Auto-detect name column (excluding detected email columns)
     name_idx = next(
         (
             i
             for i, h in enumerate(headers)
-            if i != email_idx
+            if i not in email_col_set
             and re.match(
-                r"^(name|full_name|fullname|first_name|firstname|contact_name|recipient|recipient_name|person_name|poc_name)$",
+                r"^(name|full_name|fullname|first_name|firstname|contact_name|recipient|recipient_name|person_name|poc_name|speaker_name|investor_name)$",
                 h.strip(),
                 re.IGNORECASE,
             )
@@ -447,8 +539,8 @@ def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
             (
                 i
                 for i, h in enumerate(headers)
-                if i != email_idx
-                and re.match(r"^(poc|contact_person|person|founder|lead)$", h.strip(), re.IGNORECASE)
+                if i not in email_col_set
+                and re.match(r"^(poc|contact_person|person|founder|lead|speaker|investor)$", h.strip(), re.IGNORECASE)
             ),
             -1,
         )
@@ -457,15 +549,15 @@ def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
             (
                 i
                 for i, h in enumerate(headers)
-                if i != email_idx
+                if i not in email_col_set
                 and re.search(r"name", h, re.IGNORECASE)
-                and not re.search(r"company|org|domain|file", h, re.IGNORECASE)
+                and not re.search(r"company|org|domain|file|firm|startup", h, re.IGNORECASE)
             ),
             -1,
         )
     if name_idx == -1:
         name_idx = next(
-            (i for i, h in enumerate(headers) if i != email_idx and re.search(r"name", h, re.IGNORECASE)),
+            (i for i, h in enumerate(headers) if i not in email_col_set and re.search(r"name", h, re.IGNORECASE)),
             -1,
         )
 
@@ -477,57 +569,144 @@ def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
 
     recipients: list[dict[str, Any]] = []
     skipped_rows = 0
+    rows_with_valid_email = 0
 
-    for dr in data_rows:
-        extracted_email = _extract_email_from_cell(dr[email_idx] if email_idx < len(dr) else "")
-        if not extracted_email or "@" not in extracted_email:
+    for row_idx, dr in enumerate(data_rows):
+        row_emails: list[str] = []
+        seen_in_row: set[str] = set()
+        for ec_i in email_col_indices:
+            if ec_i < len(dr):
+                for em in _extract_all_emails_from_cell(dr[ec_i]):
+                    if em not in seen_in_row:
+                        seen_in_row.add(em)
+                        row_emails.append(em)
+
+        # Fallback scan across other non-CC/BCC cells in this row if primary email columns were blank
+        if not row_emails:
+            for c_i, cell_val in enumerate(dr):
+                if c_i in email_col_set or (c_i < len(headers) and _CC_BCC_HEADER_RE.match(headers[c_i].strip())):
+                    continue
+                for em in _extract_all_emails_from_cell(cell_val):
+                    if em not in seen_in_row:
+                        seen_in_row.add(em)
+                        row_emails.append(em)
+
+        if not row_emails:
             skipped_rows += 1
             continue
 
+        rows_with_valid_email += 1
         raw_name = dr[name_idx].strip() if (name_idx != -1 and name_idx < len(dr)) else ""
-        resolved_name = raw_name or extracted_email.split("@")[0]
+        person_group = f"row_{row_idx + 1}"
 
-        custom_fields: dict[str, str] = {
-            "email": extracted_email,
-            "name": resolved_name,
-        }
+        base_fields: dict[str, str] = {}
         for c_i, h in enumerate(headers):
             val = dr[c_i].strip() if c_i < len(dr) else ""
             norm_key = header_tags[c_i]
-            custom_fields[norm_key] = val
-            # Also store legacy direct non-alnum replacement key for 100% table compatibility
+            base_fields[norm_key] = val
+            # Also store original header key so {{ Company }} / {{ Firm }} works regardless of casing
+            clean_orig = h.strip()
+            if clean_orig and clean_orig not in base_fields:
+                base_fields[clean_orig] = val
             legacy_key = re.sub(r"[^a-z0-9_]", "_", h.lower())
-            if legacy_key and legacy_key not in custom_fields:
-                custom_fields[legacy_key] = val
+            if legacy_key and legacy_key not in base_fields:
+                base_fields[legacy_key] = val
 
-        custom_fields["email"] = extracted_email
-        if raw_name:
-            custom_fields["name"] = raw_name
+        for extracted_email in row_emails:
+            resolved_name = raw_name or extracted_email.split("@")[0]
+            custom_fields = dict(base_fields)
+            custom_fields["email"] = extracted_email
+            custom_fields["name"] = raw_name if raw_name else resolved_name
+            custom_fields["_person_group"] = person_group
+            if len(row_emails) > 1:
+                custom_fields["_all_row_emails"] = ", ".join(row_emails)
 
-        recipients.append({
-            "email": extracted_email,
-            "name": resolved_name,
-            "custom_fields": custom_fields,
-        })
+            recipients.append({
+                "email": extracted_email,
+                "name": resolved_name,
+                "custom_fields": custom_fields,
+            })
 
     if not recipients:
         raise HTTPException(
             400,
-            f"No valid email addresses were detected in '{sheet_title}'. Ensure your sheet has a column containing recipient emails.",
+            f"No valid email addresses were detected in '{sheet_title}'. Ensure your sheet has at least one column containing recipient emails.",
         )
+
+    detected_email_col_names = [headers[i] for i in email_col_indices if 0 <= i < len(headers)]
+    email_col_label = ", ".join(detected_email_col_names) if detected_email_col_names else "Email"
 
     return {
         "ok": True,
         "sheet_title": sheet_title,
         "headers": headers,
-        "email_column": headers[email_idx] if 0 <= email_idx < len(headers) else "Email",
+        "raw_rows": data_rows[:2000],
+        "email_column": email_col_label,
+        "email_columns": detected_email_col_names,
         "name_column": headers[name_idx] if 0 <= name_idx < len(headers) else None,
         "available_tags": tag_list,
         "recipients": recipients,
         "total_rows": len(data_rows),
+        "rows_with_email": rows_with_valid_email,
         "valid_recipients": len(recipients),
+        "expanded_extra_emails": max(0, len(recipients) - rows_with_valid_email),
         "skipped_rows": skipped_rows,
     }
+
+
+def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
+    cleaned_text = csv_text.lstrip("\ufeff").strip()
+    if not cleaned_text:
+        raise HTTPException(400, "The sheet or CSV file appears to be empty.")
+
+    sample = "\n".join(cleaned_text.splitlines()[:10])
+    delimiter = ","
+    try:
+        sniffed = csv.Sniffer().sniff(sample, delimiters=",\t;")
+        delimiter = sniffed.delimiter
+    except Exception:
+        delimiter = ","
+
+    reader = csv.reader(io.StringIO(cleaned_text), delimiter=delimiter)
+    non_empty_rows: list[list[str]] = []
+    for raw_row in reader:
+        trimmed = [cell.strip() for cell in raw_row]
+        if any(trimmed):
+            non_empty_rows.append(trimmed)
+
+    return _parse_tabular_grid(non_empty_rows, sheet_title)
+
+
+class ParseTabularFilePayload(BaseModel):
+    filename: str
+    content_b64: str
+
+
+@router.post("/parse-file")
+def parse_tabular_file_endpoint(
+    payload: ParseTabularFilePayload,
+    current_user: User = Depends(get_current_user),
+):
+    """Parse an uploaded .csv, .tsv, or .xlsx Excel file with multi-email cell and multi-email column expansion."""
+    fname = (payload.filename or "Uploaded_Contacts.csv").strip()
+    try:
+        raw_bytes = base64.b64decode(payload.content_b64, validate=False)
+    except Exception as exc:
+        raise HTTPException(400, f"Could not decode uploaded file: {exc}") from exc
+
+    if len(raw_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(400, "Uploaded file exceeds the 15 MB limit.")
+
+    low_name = fname.lower()
+    if low_name.endswith(".xlsx") or raw_bytes[:2] == b"PK":
+        grid = _parse_xlsx_bytes_to_rows(raw_bytes)
+        return _parse_tabular_grid(grid, fname)
+
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1", errors="replace")
+    return _parse_sheet_csv_rows(text, fname)
 
 
 class GoogleSheetFetchPayload(BaseModel):
@@ -843,12 +1022,44 @@ def execute_mail_merge(
     if valid_follow_ups:
         db.flush()
 
-    # 4. Enroll recipients and create ScheduledSends
+    # 4. Enroll recipients and create ScheduledSends (expanding any multi-email entries cleanly)
     now = datetime.utcnow()
     send_ids: list[int] = []
     skipped_count = 0
 
-    for r in payload.recipients:
+    expanded_recipient_items: list[RecipientItem] = []
+    for raw_idx, r in enumerate(payload.recipients):
+        cf_existing = dict(r.custom_fields or {})
+        already_expanded = bool(cf_existing.get("_person_group"))
+        extracted_list = _extract_all_emails_from_cell(r.email)
+        # If not already expanded by sheet/file parser, also inspect any email1/email2/email3 custom_fields
+        if not already_expanded and cf_existing:
+            for k, v in cf_existing.items():
+                if str(k).startswith("_"):
+                    continue
+                if _EMAIL_HEADER_RE.search(str(k)) and not _CC_BCC_HEADER_RE.match(str(k)):
+                    for em in _extract_all_emails_from_cell(str(v or "")):
+                        if em not in extracted_list:
+                            extracted_list.append(em)
+
+        if not extracted_list:
+            skipped_count += 1
+            continue
+
+        group_id = str(cf_existing.get("_person_group") or f"exec_row_{raw_idx + 1}")
+        for em in extracted_list:
+            cf_clone = dict(cf_existing)
+            cf_clone["email"] = em
+            cf_clone["_person_group"] = group_id
+            expanded_recipient_items.append(
+                RecipientItem(
+                    email=em,
+                    name=r.name,
+                    custom_fields=cf_clone,
+                )
+            )
+
+    for r in expanded_recipient_items:
         clean_email = r.email.strip().lower()
         if not clean_email or "@" not in clean_email:
             skipped_count += 1

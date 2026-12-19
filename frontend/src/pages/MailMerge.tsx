@@ -9,6 +9,7 @@ import {
   deleteCampaign,
   getMailMergeEstimate,
   fetchGoogleSheet,
+  parseTabularFile,
   previewMailMerge,
   analyzeSpamRisk,
   verifyRecipients,
@@ -316,6 +317,7 @@ export default function MailMerge() {
   // Recipients & Tabular Data
   const [csvFileName, setCsvFileName] = useState<string>('');
   const [csvHeaders, setCsvHeaders] = useState<string[]>([]);
+  const [sourceRawRows, setSourceRawRows] = useState<string[][]>([]);
   const [recipients, setRecipients] = useState<RecipientRow[]>([]);
   const [availableTags, setAvailableTags] = useState<string[]>(['name', 'email']);
   const [showCsvPreview, setShowCsvPreview] = useState(true);
@@ -541,6 +543,7 @@ export default function MailMerge() {
     setShowBcc(false);
     setCsvFileName('');
     setCsvHeaders([]);
+    setSourceRawRows([]);
     setRecipients([]);
     setAvailableTags(['name', 'email']);
     setActiveSheetUrl(null);
@@ -771,6 +774,7 @@ export default function MailMerge() {
     setSheetSyncEnabled(Boolean(draft.sheet_sync_enabled));
     setGoogleSheetUrl(draft.sheet_url || '');
     setCsvHeaders(Array.isArray(draft.headers) ? draft.headers : []);
+    setSourceRawRows([]);
     setRecipients(Array.isArray(draft.recipients) ? draft.recipients : []);
     setAvailableTags(
       Array.isArray(draft.available_tags) && draft.available_tags.length > 0
@@ -1144,6 +1148,7 @@ export default function MailMerge() {
     try {
       const res = await fetchGoogleSheet(targetUrl);
       setCsvHeaders(res.headers);
+      setSourceRawRows(Array.isArray(res.raw_rows) ? res.raw_rows : []);
       setRecipients(res.recipients);
       setAvailableTags(res.available_tags);
       setCsvFileName(res.sheet_title);
@@ -1162,10 +1167,14 @@ export default function MailMerge() {
       setIsMinimized(false);
       setShowCsvPreview(true);
       setMobileComposeTab('compose');
+      const extraNote =
+        res.expanded_extra_emails && res.expanded_extra_emails > 0
+          ? ` (auto-expanded +${res.expanded_extra_emails} multi-email entries across ${res.rows_with_email ?? res.total_rows} rows)`
+          : '';
       showToastMessage(
-        `Imported ${res.valid_recipients} recipients from "${res.sheet_title}" (Email: ${
+        `Imported ${res.valid_recipients} recipient emails from "${res.sheet_title}"${extraNote} — Email col(s): ${
           res.email_column
-        }${res.name_column ? `, Name: ${res.name_column}` : ''})`,
+        }${res.name_column ? `, Name: ${res.name_column}` : ''}`,
         'success',
       );
     } catch (err: any) {
@@ -1183,21 +1192,78 @@ export default function MailMerge() {
     }
   };
 
-  const processCSVFile = (file: File) => {
+  const processCSVFile = async (file: File) => {
     setCsvFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const text = event.target?.result as string;
-      if (!text) return;
-      parseCSVContent(text, file.name);
-    };
-    reader.readAsText(file);
+    setIsFetchingSheet(true);
+    try {
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const resStr = String(reader.result || '');
+          const commaIdx = resStr.indexOf(',');
+          resolve(commaIdx >= 0 ? resStr.slice(commaIdx + 1) : resStr);
+        };
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+
+      const res = await parseTabularFile(file.name, b64);
+      setCsvHeaders(res.headers);
+      setSourceRawRows(Array.isArray(res.raw_rows) ? res.raw_rows : []);
+      setRecipients(res.recipients);
+      setAvailableTags(res.available_tags);
+      setCsvFileName(file.name);
+      setActiveSheetUrl(null);
+      setSheetSyncEnabled(false);
+      setDetectedColumnsInfo({
+        emailColumn: res.email_column,
+        nameColumn: res.name_column,
+      });
+      setPreviewIdx(0);
+      setVerifyResult(null);
+      setIsCsvPromptOpen(false);
+      setIsComposeOpen(true);
+      setIsMaximized(true);
+      setIsMinimized(false);
+      setShowCsvPreview(true);
+      setMobileComposeTab('compose');
+      const extraNote =
+        res.expanded_extra_emails && res.expanded_extra_emails > 0
+          ? ` (auto-expanded +${res.expanded_extra_emails} multi-email addresses across ${res.rows_with_email ?? res.total_rows} rows)`
+          : '';
+      showToastMessage(
+        `Loaded ${res.valid_recipients} recipient emails from ${file.name}${extraNote}`,
+        'success',
+      );
+    } catch (err: any) {
+      if (!file.name.toLowerCase().endsWith('.xlsx')) {
+        const textReader = new FileReader();
+        textReader.onload = (event) => {
+          const text = event.target?.result as string;
+          if (text) {
+            parseCSVContent(text, file.name);
+          } else {
+            const msg = err?.response?.data?.detail || err?.message || 'Could not parse file.';
+            showToastMessage(msg, 'error');
+          }
+        };
+        textReader.readAsText(file);
+      } else {
+        const msg =
+          err?.response?.data?.detail ||
+          err?.message ||
+          'Failed to parse Excel (.xlsx) workbook.';
+        showToastMessage(msg, 'error');
+      }
+    } finally {
+      setIsFetchingSheet(false);
+    }
   };
 
   const handleCSVUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    processCSVFile(file);
+    void processCSVFile(file);
     e.target.value = '';
   };
 
@@ -1209,7 +1275,7 @@ export default function MailMerge() {
 
     if (lines.length < 2) {
       showToastMessage(
-        'CSV must contain a header row and at least one contact row.',
+        'File must contain a header row and at least one contact row.',
         'error',
       );
       return;
@@ -1246,53 +1312,76 @@ export default function MailMerge() {
       .slice(1)
       .map((ln) => splitLine(ln).map((c) => c.replace(/^["']|["']$/g, '').trim()));
 
-    const extractEmail = (cell: string): string => {
-      if (!cell) return '';
-      const trimmed = cell.trim();
-      if (!trimmed.includes(' ') && trimmed.includes('@')) return trimmed;
-      const m = trimmed.match(/([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9.-]+)/);
-      return m ? m[1] : '';
+    const extractAllEmails = (cell: string): string[] => {
+      if (!cell) return [];
+      const matches = cell.match(/([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/g) || [];
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const m of matches) {
+        const clean = m.trim().replace(/^[.,;:]+|[.,;:]+$/g, '').toLowerCase();
+        if (clean && clean.includes('@') && !seen.has(clean)) {
+          seen.add(clean);
+          out.push(clean);
+        }
+      }
+      return out;
     };
 
-    const emailHitsPerCol = headers.map((_, colIdx) =>
-      parsedDataLines.reduce((acc, row) => acc + (extractEmail(row[colIdx] || '') ? 1 : 0), 0),
-    );
-    const bestValueCol = emailHitsPerCol.reduce(
-      (bestIdx, hits, idx) => (hits > (emailHitsPerCol[bestIdx] ?? 0) ? idx : bestIdx),
-      0,
-    );
+    const ccBccRe = /^(?:cc|bcc|cc[-_ ]?e?mail|bcc[-_ ]?e?mail)s?$/i;
+    const emailHeaderRe =
+      /(?:e[-_ ]?mail|\bmail(?:[-_ ]?\d+|\b)|email\d+|mail\d+|primary[-_ ]?mail|secondary[-_ ]?mail|alt(?:ernate)?[-_ ]?mail)/i;
 
-    let emailIdx = headers.findIndex((h) =>
-      /^(email|e-mail|mail|email_id|email_address|work_email|official_email|contact_email)$/i.test(
-        h,
+    const emailHitsPerCol = headers.map((_, colIdx) =>
+      parsedDataLines.reduce(
+        (acc, row) => acc + (extractAllEmails(row[colIdx] || '').length > 0 ? 1 : 0),
+        0,
       ),
     );
-    if (emailIdx === -1) emailIdx = headers.findIndex((h) => /email|\bmail\b/i.test(h));
-    if (
-      (emailIdx === -1 || emailHitsPerCol[emailIdx] === 0) &&
-      emailHitsPerCol[bestValueCol] > 0
-    ) {
-      emailIdx = bestValueCol;
+    const nonEmptyPerCol = headers.map((_, colIdx) =>
+      parsedDataLines.reduce((acc, row) => acc + ((row[colIdx] || '').trim() ? 1 : 0), 0),
+    );
+
+    const emailColIndices: number[] = [];
+    headers.forEach((h, idx) => {
+      if (ccBccRe.test(h.trim())) return;
+      const hits = emailHitsPerCol[idx] || 0;
+      const nonEmpty = nonEmptyPerCol[idx] || 0;
+      const ratio = nonEmpty > 0 ? hits / nonEmpty : 0;
+      if ((emailHeaderRe.test(h) && hits > 0) || (hits > 0 && ratio >= 0.2)) {
+        emailColIndices.push(idx);
+      }
+    });
+
+    if (emailColIndices.length === 0) {
+      const bestValueCol = emailHitsPerCol.reduce(
+        (bestIdx, hits, idx) => (hits > (emailHitsPerCol[bestIdx] ?? 0) ? idx : bestIdx),
+        0,
+      );
+      emailColIndices.push(bestValueCol);
     }
-    if (emailIdx === -1) emailIdx = 0;
+    const emailColSet = new Set<number>(emailColIndices);
 
     let nameIdx = headers.findIndex(
       (h, idx) =>
-        idx !== emailIdx &&
-        /^(name|full_name|first_name|contact_name|recipient|poc_name)$/i.test(h),
+        !emailColSet.has(idx) &&
+        /^(name|full_name|first_name|contact_name|recipient|poc_name|speaker_name|investor_name)$/i.test(
+          h,
+        ),
     );
     if (nameIdx === -1) {
       nameIdx = headers.findIndex(
-        (h, idx) => idx !== emailIdx && /^(poc|contact_person|founder)$/i.test(h),
+        (h, idx) =>
+          !emailColSet.has(idx) && /^(poc|contact_person|founder|speaker|investor)$/i.test(h),
       );
     }
     if (nameIdx === -1) {
       nameIdx = headers.findIndex(
-        (h, idx) => idx !== emailIdx && /name/i.test(h) && !/company|org|domain/i.test(h),
+        (h, idx) =>
+          !emailColSet.has(idx) && /name/i.test(h) && !/company|org|domain|firm|startup/i.test(h),
       );
     }
     if (nameIdx === -1) {
-      nameIdx = headers.findIndex((h, idx) => idx !== emailIdx && /name/i.test(h));
+      nameIdx = headers.findIndex((h, idx) => !emailColSet.has(idx) && /name/i.test(h));
     }
 
     const rows: RecipientRow[] = [];
@@ -1301,44 +1390,62 @@ export default function MailMerge() {
 
     for (let i = 0; i < parsedDataLines.length; i++) {
       const cols = parsedDataLines[i];
-      const email = extractEmail(cols[emailIdx] || '');
-      if (!email || !email.includes('@')) continue;
+      const rowEmails: string[] = [];
+      const seenRow = new Set<string>();
+      for (const ecIdx of emailColIndices) {
+        for (const em of extractAllEmails(cols[ecIdx] || '')) {
+          if (!seenRow.has(em)) {
+            seenRow.add(em);
+            rowEmails.push(em);
+          }
+        }
+      }
+      if (rowEmails.length === 0) continue;
 
       const rawName = nameIdx !== -1 && cols[nameIdx] ? cols[nameIdx] : '';
-      const name = rawName || email.split('@')[0];
-      const custom_fields: Record<string, string> = {
-        email,
-        name,
-      };
-
+      const baseFields: Record<string, string> = {};
       headers.forEach((h, idx) => {
         const val = cols[idx] || '';
         const cleanKey = headerTags[idx];
-        custom_fields[cleanKey] = val;
+        baseFields[cleanKey] = val;
+        if (h.trim() && !(h.trim() in baseFields)) {
+          baseFields[h.trim()] = val;
+        }
         const legacyKey = h.toLowerCase().replace(/[^a-z0-9_]/g, '_');
-        if (legacyKey && !(legacyKey in custom_fields)) {
-          custom_fields[legacyKey] = val;
+        if (legacyKey && !(legacyKey in baseFields)) {
+          baseFields[legacyKey] = val;
         }
       });
 
-      custom_fields.email = email;
-      if (rawName) custom_fields.name = rawName;
-
-      rows.push({ email, name, custom_fields });
+      for (const email of rowEmails) {
+        const name = rawName || email.split('@')[0];
+        const custom_fields: Record<string, string> = {
+          ...baseFields,
+          email,
+          name: rawName || name,
+          _person_group: `row_${i + 1}`,
+        };
+        if (rowEmails.length > 1) {
+          custom_fields._all_row_emails = rowEmails.join(', ');
+        }
+        rows.push({ email, name, custom_fields });
+      }
     }
 
     if (rows.length === 0) {
-      showToastMessage('No valid email addresses were detected in the CSV.', 'error');
+      showToastMessage('No valid email addresses were detected in the file.', 'error');
       return;
     }
 
+    const emailColNames = emailColIndices.map((idx) => headers[idx]).filter(Boolean);
     setCsvHeaders(headers);
+    setSourceRawRows(parsedDataLines);
     setRecipients(rows);
     setAvailableTags(Array.from(tagSet));
     setCsvFileName(filename);
     setActiveSheetUrl(null);
     setDetectedColumnsInfo({
-      emailColumn: headers[emailIdx] || 'Email',
+      emailColumn: emailColNames.join(', ') || 'Email',
       nameColumn: nameIdx !== -1 ? headers[nameIdx] : null,
     });
     setPreviewIdx(0);
@@ -1349,7 +1456,7 @@ export default function MailMerge() {
     setIsMinimized(false);
     setShowCsvPreview(true);
     setMobileComposeTab('compose');
-    showToastMessage(`Loaded ${rows.length} recipients from ${filename}`, 'info');
+    showToastMessage(`Loaded ${rows.length} recipient emails from ${filename}`, 'info');
   };
 
   const loadSampleDataset = () => {
@@ -1728,11 +1835,11 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
   return (
     <div className="relative w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
-      {/* Hidden CSV Input */}
+      {/* Hidden CSV / Excel Input */}
       <input
         ref={fileInputRef}
         type="file"
-        accept=".csv"
+        accept=".csv,.tsv,.xlsx"
         onChange={handleCSVUpload}
         className="hidden"
       />
@@ -2610,7 +2717,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                   <svg className="w-4 h-4 text-[#0b57d0]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
                   </svg>
-                  <span>Upload CSV File</span>
+                  <span>Upload CSV / Excel</span>
                 </button>
                 <button
                   type="button"
@@ -2637,10 +2744,10 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                 <>
                   <div>
                     <h3 className="text-base font-semibold text-slate-900">
-                      Upload CSV File of Recipients
+                      Upload CSV or Excel (.xlsx) File of Recipients
                     </h3>
                     <p className="text-xs text-slate-500 mt-1">
-                      Attach your recipient list (.csv). Columns and personalization tags are detected automatically and opened alongside the composer.
+                      Attach your recipient list (.csv, .tsv, or .xlsx). Automatically expands comma-separated emails in a cell as well as multiple email columns (<code className="bg-slate-100 px-1 rounded">email1</code>, <code className="bg-slate-100 px-1 rounded">email2</code>, <code className="bg-slate-100 px-1 rounded">email3</code>).
                     </p>
                   </div>
 
@@ -2654,10 +2761,10 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       e.preventDefault();
                       setIsDraggingCsv(false);
                       const file = e.dataTransfer.files?.[0];
-                      if (file && file.name.toLowerCase().endsWith('.csv')) {
-                        processCSVFile(file);
+                      if (file && /\.(csv|tsv|xlsx)$/i.test(file.name)) {
+                        void processCSVFile(file);
                       } else if (file) {
-                        showToastMessage('Please upload a valid .csv file.', 'error');
+                        showToastMessage('Please upload a valid .csv, .tsv, or .xlsx file.', 'error');
                       }
                     }}
                     onClick={() => fileInputRef.current?.click()}
@@ -2673,10 +2780,10 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       </svg>
                     </div>
                     <p className="text-sm font-semibold text-slate-800">
-                      Click to upload CSV file or drag and drop
+                      Click to upload CSV / Excel (.xlsx) or drag and drop
                     </p>
                     <p className="text-xs text-slate-500 mt-1">
-                      Auto-detects <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Email</code>, <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Name</code>, <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Company</code>, and any custom columns
+                      Supports comma-separated multi-email cells, <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-700">Email 1 / Email 2</code> columns, and custom fields
                     </p>
                     <button
                       type="button"
@@ -2686,7 +2793,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       }}
                       className="mt-3.5 inline-flex items-center gap-2 bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-semibold px-5 py-2 rounded-full shadow-xs cursor-pointer transition-colors"
                     >
-                      Choose CSV File
+                      {isFetchingSheet ? 'Parsing File...' : 'Choose CSV / Excel File'}
                     </button>
                   </div>
                 </>
@@ -3034,6 +3141,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 z-10">
                               <tr>
                                 <th className="py-2 px-3 font-semibold w-9">#</th>
+                                <th className="py-2 px-3 font-semibold whitespace-nowrap text-[#0b57d0]">
+                                  Deliver To
+                                </th>
                                 {csvHeaders.length > 0 ? (
                                   csvHeaders.map((h) => (
                                     <th
@@ -3044,10 +3154,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                                     </th>
                                   ))
                                 ) : (
-                                  <>
-                                    <th className="py-2 px-3 font-semibold">Email</th>
-                                    <th className="py-2 px-3 font-semibold">Name</th>
-                                  </>
+                                  <th className="py-2 px-3 font-semibold">Name</th>
                                 )}
                               </tr>
                             </thead>
@@ -3065,6 +3172,12 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                                   <td className="py-2 px-3 text-slate-400 font-mono text-[11px]">
                                     {idx + 1}
                                   </td>
+                                  <td
+                                    className="py-2 px-3 text-slate-900 font-medium whitespace-nowrap max-w-[190px] truncate"
+                                    title={rec.email}
+                                  >
+                                    {rec.email}
+                                  </td>
                                   {csvHeaders.length > 0 ? (
                                     csvHeaders.map((h, hIdx) => {
                                       const normKey = normalizeHeaderTag(h, hIdx);
@@ -3072,6 +3185,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                                         .toLowerCase()
                                         .replace(/[^a-z0-9_]/g, '_');
                                       const val =
+                                        rec.custom_fields[h.trim()] ??
                                         rec.custom_fields[normKey] ??
                                         rec.custom_fields[legacyKey] ??
                                         '';
@@ -3086,12 +3200,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                                       );
                                     })
                                   ) : (
-                                    <>
-                                      <td className="py-2 px-3 text-slate-800 font-medium">
-                                        {rec.email}
-                                      </td>
-                                      <td className="py-2 px-3 text-slate-600">{rec.name}</td>
-                                    </>
+                                    <td className="py-2 px-3 text-slate-600">{rec.name}</td>
                                   )}
                                   </tr>
                                 ))}
@@ -3100,8 +3209,11 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                           </div>
                           <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 flex items-center justify-between gap-2 shrink-0">
                             <span>
-                              {recipients.length} row{recipients.length === 1 ? '' : 's'} •{' '}
-                              {csvHeaders.length || 2} columns
+                              {recipients.length} email{recipients.length === 1 ? '' : 's'}
+                              {sourceRawRows.length > 0 && sourceRawRows.length !== recipients.length
+                                ? ` (${sourceRawRows.length} rows)`
+                                : ''}{' '}
+                              • {csvHeaders.length || 2} columns
                             </span>
                             <span className="text-slate-400">Click row to preview</span>
                           </div>
@@ -3142,6 +3254,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                                 onClick={() => {
                                   setRecipients([]);
                                   setCsvHeaders([]);
+                                  setSourceRawRows([]);
                                   setCsvFileName('');
                                   setActiveSheetUrl(null);
                                   setDetectedColumnsInfo(null);
@@ -3210,7 +3323,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                               onClick={() => fileInputRef.current?.click()}
                               className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium border border-slate-200 transition-colors cursor-pointer"
                             >
-                              <span>Upload CSV</span>
+                              <span>Upload CSV / Excel</span>
                             </button>
                             <button
                               type="button"

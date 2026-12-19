@@ -431,6 +431,14 @@ export const fetchGoogleSheet = (sheet_url: string) =>
     .post<GoogleSheetImportResponse>('/api/mail-merge/fetch-google-sheet', { sheet_url })
     .then((r) => r.data);
 
+export const parseTabularFile = (filename: string, content_b64: string) =>
+  http
+    .post<GoogleSheetImportResponse>('/api/mail-merge/parse-file', {
+      filename,
+      content_b64,
+    })
+    .then((r) => r.data);
+
 export const previewMailMerge = (payload: MailMergePreviewRequest) =>
   http
     .post<MailMergePreviewResponse>('/api/mail-merge/preview', payload)

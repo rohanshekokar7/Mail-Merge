@@ -378,10 +378,12 @@ export interface MailMergeRecipient {
 export interface GoogleSheetImportResponse {
   ok: boolean;
   sheet_title: string;
-  spreadsheet_id: string;
+  spreadsheet_id?: string;
   gid?: string | null;
   headers: string[];
+  raw_rows?: string[][];
   email_column: string;
+  email_columns?: string[];
   name_column?: string | null;
   available_tags: string[];
   recipients: Array<{
@@ -390,7 +392,9 @@ export interface GoogleSheetImportResponse {
     custom_fields: Record<string, string>;
   }>;
   total_rows: number;
+  rows_with_email?: number;
   valid_recipients: number;
+  expanded_extra_emails?: number;
   skipped_rows: number;
 }
 

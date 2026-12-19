@@ -124,14 +124,23 @@ def _resolve_worksheet_title(sheet_id: str, gid: Optional[str], access_token: st
     return str(first_props.get("title") or "Sheet1")
 
 
-def _extract_email(cell: str) -> str:
+def _extract_all_emails(cell: str) -> list[str]:
     s = (cell or "").strip()
     if not s:
-        return ""
-    if " " not in s and "@" in s:
-        return s.lower()
-    m = _EMAIL_RE.search(s)
-    return m.group(1).lower() if m else ""
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _EMAIL_RE.findall(s):
+        clean = m.strip().strip(".,;:").lower()
+        if clean and "@" in clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+def _extract_email(cell: str) -> str:
+    found = _extract_all_emails(cell)
+    return found[0] if found else ""
 
 
 def _format_local_dt(dt_naive_utc: Optional[datetime], tz: ZoneInfo) -> str:
@@ -378,12 +387,29 @@ def sync_campaign_to_google_sheet(
 
         for r_idx in range(header_row_idx + 1, len(values)):
             row = values[r_idx]
-            raw_cell = str(row[email_col]) if email_col < len(row) else ""
-            row_email = _extract_email(raw_cell)
-            if not row_email or row_email not in statuses:
+            # Collect all emails present in the primary email column or any additional email columns on this row
+            matched_emails: list[str] = []
+            if email_col < len(row):
+                for em in _extract_all_emails(str(row[email_col])):
+                    if em in statuses and em not in matched_emails:
+                        matched_emails.append(em)
+            for c_idx, cell_v in enumerate(row):
+                if c_idx == email_col:
+                    continue
+                for em in _extract_all_emails(str(cell_v)):
+                    if em in statuses and em not in matched_emails:
+                        matched_emails.append(em)
+            if not matched_emails:
                 continue
 
-            deliv_val, seen_val, rep_val = statuses[row_email]
+            if len(matched_emails) == 1:
+                deliv_val, seen_val, rep_val = statuses[matched_emails[0]]
+            else:
+                # Aggregate across all addresses belonging to this person's row
+                tuples = [statuses[em] for em in matched_emails]
+                deliv_val = " / ".join(dict.fromkeys(t[0] for t in tuples if t[0]))
+                seen_val = next((t[1] for t in tuples if t[1]), "")
+                rep_val = next((t[2] for t in tuples if t[2] and not t[2].startswith("No")), tuples[0][2])
             row_1based = r_idx + 1
             for label, val in (
                 ("Delivery Status", deliv_val),
