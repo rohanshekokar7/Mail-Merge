@@ -573,7 +573,9 @@ export interface MailMergeExecuteResponse {
   immediate_count?: number;
   queued_count?: number;
   daily_cap?: number;
+  in_office_hours_now?: boolean;
   office_hours_label?: string;
+  first_send_label?: string | null;
   estimated_days?: number;
   estimated_completion_label?: string | null;
   estimated_duration_label?: string;

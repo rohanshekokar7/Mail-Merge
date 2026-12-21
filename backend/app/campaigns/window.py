@@ -181,6 +181,7 @@ def compute_safe_schedule_plan(
             "in_office_hours_now": in_window_now,
             "office_hours_label": f"{sched['hour_start']:02d}:00–{sched['hour_end']:02d}:00 {sched['timezone']}"
             + (" (Mon–Fri)" if sched["weekdays_only"] else " (Daily)"),
+            "first_send_label": None,
             "estimated_days": 0,
             "estimated_completion_at": None,
             "estimated_completion_label": None,
@@ -287,6 +288,16 @@ def compute_safe_schedule_plan(
         else "24/7 (no office-hours restriction)"
     )
 
+    first_slot_local = (
+        now_local
+        if immediate_count > 0
+        else (
+            scheduled_slots_utc[0].replace(tzinfo=timezone.utc).astimezone(tz)
+            if scheduled_slots_utc
+            else now_local
+        )
+    )
+
     return {
         "total_recipients": total_count,
         "immediate_count": immediate_count,
@@ -301,6 +312,7 @@ def compute_safe_schedule_plan(
         "safe_batch_size": hourly_cap,
         "in_office_hours_now": in_window_now,
         "office_hours_label": office_hours_label,
+        "first_send_label": first_slot_local.strftime("%a, %b %d at %I:%M %p"),
         "estimated_days": active_days,
         "estimated_completion_at": last_local.isoformat(),
         "estimated_completion_label": last_local.strftime("%a, %b %d at %I:%M %p"),

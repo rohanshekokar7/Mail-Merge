@@ -1284,14 +1284,9 @@ def execute_mail_merge(
         ):
             db.delete(draft_obj)
 
-    db.commit()
-    invalidate_analytics_cache()
-    if campaign.sheet_sync_enabled and campaign.sheet_id:
-        enqueue_campaign_sheet_sync(campaign.id)
-
     # 5. Safe sending: cap immediate burst to <=25/hr (ONLY during corporate working hours)
-    #    and user's matured daily quota, and distribute all remaining or scheduled emails
-    #    into multi-hour corporate-window batches.
+    #    and user's matured daily quota, and distribute all remaining or after-hours emails
+    #    into multi-hour corporate-window batches starting at 9:00 AM BEFORE committing.
     immediate_ids: list[int] = []
     queued_ids: list[int] = []
 
@@ -1336,21 +1331,27 @@ def execute_mail_merge(
                 row = row_by_id.get(sid)
                 if row and idx < len(slots):
                     row.send_at = slots[idx]
-            db.commit()
 
-        if immediate_ids:
-            blast_pending_sends(immediate_ids)
+    db.commit()
+    invalidate_analytics_cache()
+    if campaign.sheet_sync_enabled and campaign.sheet_id:
+        enqueue_campaign_sheet_sync(campaign.id)
+
+    if immediate_ids:
+        blast_pending_sends(immediate_ids)
 
     return {
         "ok": True,
         "campaign_id": campaign.id,
         "campaign_name": campaign.name,
-        "total_recipients": len(payload.recipients),
+        "total_recipients": len(expanded_recipient_items) or len(payload.recipients),
         "scheduled_sends": len(send_ids),
         "immediate_count": len(immediate_ids),
         "queued_count": len(queued_ids),
         "daily_cap": plan["daily_cap"],
+        "in_office_hours_now": plan["in_office_hours_now"],
         "office_hours_label": plan["office_hours_label"],
+        "first_send_label": plan.get("first_send_label"),
         "estimated_days": plan["estimated_days"],
         "estimated_completion_label": plan["estimated_completion_label"],
         "estimated_duration_label": plan["estimated_duration_label"],

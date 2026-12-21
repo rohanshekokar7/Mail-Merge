@@ -1726,9 +1726,13 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         ? ` Est. completion: ${res.estimated_completion_label}.`
         : '';
       const toastMsg =
-        queued > 0
-          ? `Safe Sending active: dispatching ${imm} now and scheduling ${queued} across office hours (max ${cap}/day).${finishStr}`
-          : `Safe Sending active: dispatching ${imm} emails with 5-12s human-like pacing.`;
+        imm === 0 && queued > 0
+          ? `Outside working hours: 0 sent tonight — queued all ${queued} emails to start at ${
+              res.first_send_label || '09:00 AM'
+            } (${res.office_hours_label || '09:00–18:00 IST'}, max 25/hr, ${cap}/day).${finishStr}`
+          : queued > 0
+            ? `Safe Sending active: dispatching ${imm} now and scheduling ${queued} across working hours (max ${cap}/day).${finishStr}`
+            : `Safe Sending active: dispatching ${imm} emails with 5-12s human-like pacing.`;
       showToastMessage(toastMsg, 'success', 8000);
     } catch (err: any) {
       setIsSending(false);
@@ -1760,7 +1764,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       await saveChainRef.current;
       const originatingDraftId = draftIdRef.current;
 
-      await executeMailMerge({
+      const schedRes = await executeMailMerge({
         campaign_name: subject.slice(0, 60) || 'Scheduled Mail Merge',
         subject_template: subject,
         body_template: body,
@@ -1803,11 +1807,11 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       setIsComposeOpen(false);
       prepareFreshDraftSession();
       showToastMessage(
-        `Scheduled ${recipients.length} emails for ${new Date(
-          scheduleDateTime,
-        ).toLocaleString()}.`,
+        `Scheduled ${recipients.length} emails starting ${
+          schedRes.first_send_label || new Date(scheduleDateTime).toLocaleString()
+        } (${schedRes.office_hours_label || 'within working hours'}).`,
         'success',
-        6000,
+        6500,
       );
     } catch (err: any) {
       setIsSending(false);

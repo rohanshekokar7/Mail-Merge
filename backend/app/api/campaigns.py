@@ -409,10 +409,28 @@ def send_now(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    require_campaign_access(db.get(Campaign, campaign_id), current_user)
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     s = db.get(ScheduledSend, send_id)
     if not s or s.enrollment.campaign_id != campaign_id:
         raise HTTPException(404, "send not found in this campaign")
+
+    from ..campaigns.window import compute_safe_schedule_plan, is_in_window
+
+    if not is_in_window(db=db):
+        plan = compute_safe_schedule_plan(db, 1, user=c.user or current_user, allow_immediate=False)
+        slots = plan.get("scheduled_slots_utc") or []
+        if slots and s.status == SendStatus.pending:
+            s.send_at = slots[0]
+            db.commit()
+        return {
+            "send_id": s.id,
+            "status": s.status.value,
+            "sent_at": s.sent_at.isoformat() if s.sent_at else None,
+            "send_at": s.send_at.isoformat() if s.send_at else None,
+            "deferred_to_working_hours": True,
+            "error": None,
+        }
+
     try:
         s = send_one_now(db, send_id)
     except ValueError as e:
@@ -433,27 +451,47 @@ def send_all_now(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Fire every pending send for this campaign right now, spaced by jitter.
+    """Dispatch pending sends for this campaign strictly within working hours & safe-send caps.
 
-    Returns immediately with the queue size; sends happen in a background
-    thread that uses the configured SEND_JITTER_MIN/MAX between consecutive
-    sends. Business-hours window and per-tick caps are bypassed.
+    Outside working hours (e.g. 10 PM), queues all pending sends starting at 9:00 AM next working day.
     """
-    require_campaign_access(db.get(Campaign, campaign_id), current_user)
-    rows = db.scalars(
-        select(ScheduledSend)
-        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
-        .where(
-            Enrollment.campaign_id == campaign_id,
-            ScheduledSend.status == SendStatus.pending,
-        )
-        .order_by(ScheduledSend.send_at.asc())
-    ).all()
-    send_ids = [s.id for s in rows]
-    if not send_ids:
-        return {"queued": 0}
-    blast_pending_sends(send_ids)
-    return {"queued": len(send_ids)}
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
+    rows = list(
+        db.scalars(
+            select(ScheduledSend)
+            .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .where(
+                Enrollment.campaign_id == campaign_id,
+                ScheduledSend.status == SendStatus.pending,
+            )
+            .order_by(ScheduledSend.send_at.asc())
+        ).all()
+    )
+    if not rows:
+        return {"queued": 0, "immediate_count": 0, "deferred_count": 0}
+
+    from ..campaigns.window import compute_safe_schedule_plan
+
+    plan = compute_safe_schedule_plan(
+        db, len(rows), user=c.user or current_user, allow_immediate=True
+    )
+    imm_count = plan["immediate_count"]
+    imm_rows = rows[:imm_count]
+    def_rows = rows[imm_count:]
+    slots = plan.get("scheduled_slots_utc") or []
+    for idx, r in enumerate(def_rows):
+        if idx < len(slots):
+            r.send_at = slots[idx]
+    if def_rows:
+        db.commit()
+    if imm_rows:
+        blast_pending_sends([r.id for r in imm_rows])
+    return {
+        "queued": len(rows),
+        "immediate_count": len(imm_rows),
+        "deferred_count": len(def_rows),
+        "first_send_label": plan.get("first_send_label"),
+    }
 
 
 @router.post("/{campaign_id}/sends/send-safe-batch")
@@ -463,24 +501,46 @@ def send_safe_batch_now(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Safely send up to `limit` (max 25) pending emails right now with 5-12s delays."""
-    require_campaign_access(db.get(Campaign, campaign_id), current_user)
+    """Safely send up to `limit` (max 25) pending emails within working hours, or queue for 9:00 AM if after-hours."""
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     safe_limit = max(1, min(limit, 25))
-    rows = db.scalars(
-        select(ScheduledSend)
-        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
-        .where(
-            Enrollment.campaign_id == campaign_id,
-            ScheduledSend.status == SendStatus.pending,
-        )
-        .order_by(ScheduledSend.send_at.asc())
-        .limit(safe_limit)
-    ).all()
-    send_ids = [s.id for s in rows]
-    if not send_ids:
-        return {"queued": 0}
-    blast_pending_sends(send_ids)
-    return {"queued": len(send_ids)}
+    rows = list(
+        db.scalars(
+            select(ScheduledSend)
+            .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .where(
+                Enrollment.campaign_id == campaign_id,
+                ScheduledSend.status == SendStatus.pending,
+            )
+            .order_by(ScheduledSend.send_at.asc())
+            .limit(safe_limit)
+        ).all()
+    )
+    if not rows:
+        return {"queued": 0, "immediate_count": 0, "deferred_count": 0}
+
+    from ..campaigns.window import compute_safe_schedule_plan
+
+    plan = compute_safe_schedule_plan(
+        db, len(rows), user=c.user or current_user, allow_immediate=True
+    )
+    imm_count = plan["immediate_count"]
+    imm_rows = rows[:imm_count]
+    def_rows = rows[imm_count:]
+    slots = plan.get("scheduled_slots_utc") or []
+    for idx, r in enumerate(def_rows):
+        if idx < len(slots):
+            r.send_at = slots[idx]
+    if def_rows:
+        db.commit()
+    if imm_rows:
+        blast_pending_sends([r.id for r in imm_rows])
+    return {
+        "queued": len(rows),
+        "immediate_count": len(imm_rows),
+        "deferred_count": len(def_rows),
+        "first_send_label": plan.get("first_send_label"),
+    }
 
 
 @router.get("/{campaign_id}/upcoming")
