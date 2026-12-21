@@ -1727,7 +1727,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         : '';
       const toastMsg =
         imm === 0 && queued > 0
-          ? `Outside working hours: 0 sent tonight — queued all ${queued} emails to start at ${
+          ? `Outside working hours: 0 sent right now — queued all ${queued} emails to start at ${
               res.first_send_label || '09:00 AM'
             } (${res.office_hours_label || '09:00–18:00 IST'}, max 25/hr, ${cap}/day).${finishStr}`
           : queued > 0
