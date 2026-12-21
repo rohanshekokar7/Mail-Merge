@@ -159,21 +159,18 @@
   margin-bottom: 0.85rem;
 }
 
-/* Streak Mail Merge Variable Badge */
+/* Mail Merge Variable Chip — inherits exact body font, size, weight & text color so
+   browser contentEditable never serializes blue/monospace/12px inline styles into emails */
 .streak-token {
-  display: inline-flex;
-  align-items: center;
-  background-color: #eff6ff;
-  color: #0b57d0;
-  border: 1px solid #bfdbfe;
-  border-radius: 6px;
-  padding: 1px 7px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  font-weight: 600;
-  margin: 0 2px;
-  line-height: 1.35;
-  vertical-align: middle;
+  display: inline;
+  background-color: #f1f5f9;
+  color: inherit;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
   user-select: all;
-  box-shadow: 0 1px 2px rgba(11, 87, 208, 0.08);
 }

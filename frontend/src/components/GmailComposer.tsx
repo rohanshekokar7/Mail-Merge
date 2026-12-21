@@ -37,12 +37,127 @@ function toEditorHtml(rawHtml: string): string {
   });
 }
 
+const STRIPPED_INLINE_PROPS = new Set([
+  'color',
+  'background',
+  'background-color',
+  'font-family',
+  'font-size',
+  'font-weight',
+  'line-height',
+  'letter-spacing',
+  'border',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
+  'border-radius',
+  'padding',
+  'padding-left',
+  'padding-right',
+  'padding-top',
+  'padding-bottom',
+  'margin-left',
+  'margin-right',
+  'box-shadow',
+  'vertical-align',
+  'display',
+]);
+
+const LEAKED_TOKEN_STYLE_RE =
+  /#0b57d0|rgb\(\s*11\s*,\s*87\s*,\s*208\s*\)|#eff6ff|rgb\(\s*239\s*,\s*246\s*,\s*255\s*\)|#bfdbfe|ui-monospace|sfmono-regular|menlo|consolas/i;
+
+function filterStyleDeclarations(styleText: string): string {
+  return styleText
+    .split(';')
+    .map((decl) => decl.trim())
+    .filter((decl) => {
+      if (!decl) return false;
+      const colonIdx = decl.indexOf(':');
+      if (colonIdx === -1) return false;
+      const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+      return !STRIPPED_INLINE_PROPS.has(prop);
+    })
+    .join('; ');
+}
+
+function cleanDomFragment(root: HTMLElement): void {
+  // 1. Unwrap explicit merge-token chips into plain text
+  const tokens = Array.from(root.querySelectorAll('[data-token], .streak-token'));
+  for (const tok of tokens) {
+    const txt = document.createTextNode((tok.textContent || '').trim());
+    tok.replaceWith(txt);
+  }
+
+  // 2. Unwrap <code>/<tt>/<kbd>/<samp> wrapping {{ ... }} merge tags (e.g. pasted from Docs/Markdown)
+  const codeNodes = Array.from(root.querySelectorAll('code, tt, kbd, samp'));
+  for (const cn of codeNodes) {
+    const t = cn.textContent || '';
+    if (t.includes('{{') && t.includes('}}')) {
+      while (cn.firstChild) {
+        cn.parentNode?.insertBefore(cn.firstChild, cn);
+      }
+      cn.remove();
+    }
+  }
+
+  // 3. Strip leaked inline font/color/size/background overrides on <span> and <font>
+  //    (skipping explicit <a> links and [data-signature="true"] blocks)
+  const candidates = Array.from(root.querySelectorAll('span, font'));
+  for (const el of candidates) {
+    if (el.closest('[data-signature="true"]') || el.closest('a')) {
+      continue;
+    }
+    const text = el.textContent || '';
+    const styleAttr = el.getAttribute('style') || '';
+    const hasVariable = text.includes('{{') && text.includes('}}');
+    const hasLeakedTokenStyle =
+      LEAKED_TOKEN_STYLE_RE.test(styleAttr) ||
+      el.tagName.toLowerCase() === 'font' ||
+      el.classList.contains('streak-token');
+
+    if (hasVariable || hasLeakedTokenStyle) {
+      if (styleAttr) {
+        const remaining = filterStyleDeclarations(styleAttr);
+        if (remaining) {
+          el.setAttribute('style', remaining);
+        } else {
+          el.removeAttribute('style');
+        }
+      }
+      if (el.tagName.toLowerCase() === 'font') {
+        el.removeAttribute('color');
+        el.removeAttribute('face');
+        el.removeAttribute('size');
+      }
+      el.classList.remove('streak-token');
+      if (!el.getAttribute('class')) {
+        el.removeAttribute('class');
+      }
+    }
+
+    // Unwrap empty-attribute <span> / <font> wrappers so text inherits paragraph styling cleanly
+    if (el.attributes.length === 0) {
+      while (el.firstChild) {
+        el.parentNode?.insertBefore(el.firstChild, el);
+      }
+      el.remove();
+    }
+  }
+}
+
 function toCleanHtml(editorHtml: string): string {
   if (!editorHtml) return '';
-  return editorHtml.replace(
-    /<span[^>]*data-token=["']true["'][^>]*>([\s\S]*?)<\/span>/gi,
-    (_match, inner) => decodeHtmlEntities(String(inner)).trim(),
-  );
+  if (typeof document === 'undefined') {
+    return editorHtml.replace(
+      /<span[^>]*data-token=["']true["'][^>]*>([\s\S]*?)<\/span>/gi,
+      (_match, inner) => decodeHtmlEntities(String(inner)).trim(),
+    );
+  }
+  const container = document.createElement('div');
+  container.innerHTML = editorHtml;
+  cleanDomFragment(container);
+  return container.innerHTML;
 }
 
 export default function GmailComposer({
@@ -164,6 +279,43 @@ export default function GmailComposer({
     restoreSelection();
     document.execCommand(cmd, false, val);
     handleInput();
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (!editorRef.current) return;
+    const htmlData = e.clipboardData.getData('text/html');
+    const plainData = e.clipboardData.getData('text/plain');
+    if (!htmlData && !plainData) return;
+
+    // Always sanitize pasted rich HTML so copied chips, Google Docs, or browser spans never
+    // inject blue colors, monospace fonts, or mismatched font sizes into the email body.
+    if (htmlData) {
+      e.preventDefault();
+      const temp = document.createElement('div');
+      temp.innerHTML = htmlData;
+      // Strip <meta>, <style>, <script> tags from clipboard HTML
+      temp.querySelectorAll('meta, style, script, link').forEach((n) => n.remove());
+      // Strip inline font/color/size/background overrides on all pasted inline spans/fonts
+      temp.querySelectorAll('span, font, p, div, li').forEach((el) => {
+        if (el.closest('a')) return;
+        const st = el.getAttribute('style');
+        if (st) {
+          const cleanedStyle = filterStyleDeclarations(st);
+          if (cleanedStyle) el.setAttribute('style', cleanedStyle);
+          else el.removeAttribute('style');
+        }
+        if (el.tagName.toLowerCase() === 'font') {
+          el.removeAttribute('color');
+          el.removeAttribute('face');
+          el.removeAttribute('size');
+        }
+        el.removeAttribute('class');
+      });
+      cleanDomFragment(temp);
+      const safeHtml = toEditorHtml(toCleanHtml(temp.innerHTML));
+      document.execCommand('insertHTML', false, safeHtml);
+      handleInput();
+    }
   };
 
   const handleLink = () => {
@@ -297,6 +449,10 @@ export default function GmailComposer({
             onBlur={saveSelection}
             onKeyUp={saveSelection}
             onMouseUp={saveSelection}
+            onPaste={handlePaste}
+            onDrop={() => {
+              window.setTimeout(() => handleInput(), 0);
+            }}
             onInput={handleInput}
             className="gmail-editor-content flex-1 h-full p-3 sm:p-3.5 outline-none text-slate-800 text-[14px] leading-relaxed min-h-[150px] overflow-y-auto select-text bg-white"
           />

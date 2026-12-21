@@ -42,9 +42,11 @@ from ..campaigns.spintax import (
     build_string_jinja_env,
     count_spintax_combinations,
     enrich_render_context,
+    ensure_uniform_email_html,
     find_fallback_guarded_variables,
     normalize_template_placeholders,
     resolve_spintax,
+    sanitize_merge_variable_html,
 )
 from ..campaigns.window import compute_safe_schedule_plan
 from ..crm.stages import set_stage
@@ -157,11 +159,18 @@ def preview_mail_merge(payload: MailMergePreviewRequest):
         ).strip()
 
         env_body = _string_env(autoescape=(fmt == "html"))
-        norm_body = normalize_template_placeholders(payload.body_template)
+        clean_preview_body = (
+            sanitize_merge_variable_html(payload.body_template)
+            if fmt == "html"
+            else payload.body_template
+        )
+        norm_body = normalize_template_placeholders(clean_preview_body)
         rendered_body = resolve_spintax(
             env_body.from_string(norm_body).render(**ctx),
             seed_key=f"body:{seed_base}",
         )
+        if fmt == "html":
+            rendered_body = ensure_uniform_email_html(rendered_body)
 
         return MailMergePreviewResponse(
             subject=rendered_subject,
@@ -878,11 +887,18 @@ def send_test_email(
         ).strip()
 
         env_body = _string_env(autoescape=(fmt == "html"))
-        norm_body = normalize_template_placeholders(payload.body_template)
+        clean_test_body = (
+            sanitize_merge_variable_html(payload.body_template)
+            if fmt == "html"
+            else payload.body_template
+        )
+        norm_body = normalize_template_placeholders(clean_test_body)
         body = resolve_spintax(
             env_body.from_string(norm_body).render(**ctx),
             seed_key=f"body:{seed_base}",
         )
+        if fmt == "html":
+            body = ensure_uniform_email_html(body)
     except Exception as e:
         raise HTTPException(400, f"Template render error: {e}")
 
@@ -973,12 +989,17 @@ def execute_mail_merge(
     else:
         display_title = f"Mail Merge ({datetime.utcnow().strftime('%b %d, %H:%M')})"
 
-    # 1. Create unique Template
+    # 1. Create unique Template (sanitizing any leaked inline span/font styles around merge variables)
+    clean_initial_body = (
+        sanitize_merge_variable_html(payload.body_template)
+        if fmt == "html"
+        else payload.body_template
+    )
     unique_tpl_name = f"Mail Merge: {display_title} [{secrets.token_hex(4)}]"
     template = Template(
         name=unique_tpl_name,
         subject_template=payload.subject_template,
-        body=payload.body_template,
+        body=clean_initial_body,
         format=fmt,
         file_path="",
     )
@@ -1087,10 +1108,15 @@ def execute_mail_merge(
             if fu.subject_template and fu.subject_template.strip()
             else f"Re: {payload.subject_template}"
         )
+        clean_fu_body = (
+            sanitize_merge_variable_html(fu.body_template)
+            if fmt == "html"
+            else fu.body_template
+        )
         fu_tpl = Template(
             name=f"Mail Merge: {display_title} (Step {idx + 1}) [{secrets.token_hex(4)}]",
             subject_template=fu_subj,
-            body=fu.body_template,
+            body=clean_fu_body,
             format=fmt,
             file_path="",
         )

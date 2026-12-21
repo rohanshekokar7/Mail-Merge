@@ -223,3 +223,130 @@ def find_fallback_guarded_variables(template_str: str) -> set[str]:
         return set()
     normalized = normalize_template_placeholders(template_str)
     return set(_FALLBACK_GUARDED_RE.findall(normalized))
+
+
+_STRIPPED_INLINE_CSS_PROPS = {
+    "color",
+    "background",
+    "background-color",
+    "font",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "line-height",
+    "letter-spacing",
+    "border",
+    "border-top",
+    "border-right",
+    "border-bottom",
+    "border-left",
+    "border-radius",
+    "padding",
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+    "margin-left",
+    "margin-right",
+    "box-shadow",
+    "vertical-align",
+    "display",
+}
+
+_LEAKED_CHIP_STYLE_RE = re.compile(
+    r"#0b57d0|rgb\(\s*11\s*,\s*87\s*,\s*208\s*\)|#eff6ff|rgb\(\s*239\s*,\s*246\s*,\s*255\s*\)|"
+    r"#bfdbfe|ui-monospace|sfmono-regular|menlo|consolas",
+    re.IGNORECASE,
+)
+
+_DEFAULT_EMAIL_TYPOGRAPHY_STYLE = (
+    "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; "
+    "font-size: 14.5px; line-height: 1.68; color: #1e293b;"
+)
+
+
+def _filter_inline_style(style_str: str) -> str:
+    kept: list[str] = []
+    for decl in (style_str or "").split(";"):
+        part = decl.strip()
+        if not part or ":" not in part:
+            continue
+        prop = part.split(":", 1)[0].strip().lower()
+        if prop not in _STRIPPED_INLINE_CSS_PROPS:
+            kept.append(part)
+    return "; ".join(kept)
+
+
+def sanitize_merge_variable_html(html: str) -> str:
+    """Strip any inline blue color, background tint, monospace font, or font-size overrides
+    wrapping `{{ column }}` merge variables (or leaked `.streak-token` spans) so rendered
+    variables match the surrounding email's exact font, color, size, and weight."""
+    if not html or ("<" not in html):
+        return html
+
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+
+    # 1. Unwrap any residual editor chip spans (`data-token="true"` or `class="streak-token"`)
+    for tok in list(soup.find_all("span")):
+        classes = tok.get("class") or []
+        if tok.get("data-token") or ("streak-token" in classes):
+            tok.unwrap()
+
+    # 1b. Unwrap <code>/<tt>/<kbd>/<samp> tags wrapping {{ ... }} merge variables
+    for code_el in list(soup.find_all(["code", "tt", "kbd", "samp"])):
+        ctxt = code_el.get_text() or ""
+        if "{{" in ctxt and "}}" in ctxt:
+            code_el.unwrap()
+
+    # 2. Clean any `<span>` or `<font>` wrapping merge variables `{{ ... }}` or carrying leaked chip styles
+    for el in list(soup.find_all(["span", "font"])):
+        if el.find_parent("a") is not None:
+            continue
+        sig_parent = el.find_parent(attrs={"data-signature": "true"})
+        if sig_parent is not None:
+            continue
+
+        txt = el.get_text() or ""
+        style_val = str(el.get("style") or "")
+        classes = el.get("class") or []
+        has_merge_var = ("{{" in txt and "}}" in txt)
+        has_leaked_chip = bool(_LEAKED_CHIP_STYLE_RE.search(style_val)) or ("streak-token" in classes)
+
+        if has_merge_var or has_leaked_chip or el.name == "font":
+            if style_val:
+                cleaned_style = _filter_inline_style(style_val)
+                if cleaned_style:
+                    el["style"] = cleaned_style
+                else:
+                    del el["style"]
+            if el.name == "font":
+                for attr_k in ("color", "face", "size"):
+                    if attr_k in el.attrs:
+                        del el[attr_k]
+            if "class" in el.attrs:
+                rem_cls = [c for c in classes if c != "streak-token"]
+                if rem_cls:
+                    el["class"] = rem_cls
+                else:
+                    del el["class"]
+
+        if not el.attrs:
+            el.unwrap()
+
+    return str(soup)
+
+
+def ensure_uniform_email_html(html: str) -> str:
+    """Ensure HTML email bodies without an outer typography wrapper still render with
+    uniform sans-serif font, size, line-height, and slate-900 text color across clients."""
+    if not html or not html.strip():
+        return html
+    stripped = html.lstrip()
+    low = stripped[:240].lower()
+    if low.startswith("<!doctype") or low.startswith("<html") or (
+        low.startswith("<div") and "font-family" in low and "color" in low
+    ):
+        return html
+    return f'<div style="{_DEFAULT_EMAIL_TYPOGRAPHY_STYLE}">{html}</div>'

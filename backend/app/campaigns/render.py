@@ -17,8 +17,10 @@ from .spintax import (
     build_file_jinja_env,
     build_string_jinja_env,
     enrich_render_context,
+    ensure_uniform_email_html,
     normalize_template_placeholders,
     resolve_spintax,
+    sanitize_merge_variable_html,
 )
 
 
@@ -77,9 +79,15 @@ def _render_body(template: Template, ctx: dict) -> str:
     seed = f"body:{rich_ctx.get('email', '')}:{template.id or template.name}"
     if template.body:
         env = _string_env(autoescape=(fmt == "html"))
-        norm_body = normalize_template_placeholders(template.body)
+        raw_body = (
+            sanitize_merge_variable_html(template.body)
+            if fmt == "html"
+            else template.body
+        )
+        norm_body = normalize_template_placeholders(raw_body)
         rendered = env.from_string(norm_body).render(**rich_ctx)
-        return resolve_spintax(rendered, seed_key=seed)
+        resolved = resolve_spintax(rendered, seed_key=seed)
+        return ensure_uniform_email_html(resolved) if fmt == "html" else resolved
     # Fall back to on-disk file (seeded HTML templates).
     if not template.file_path:
         raise ValueError("template has no body and no file_path")
