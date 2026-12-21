@@ -524,6 +524,7 @@ def google_callback(
 
 class SendTestRequest(BaseModel):
     to: EmailStr
+    signature_html: Optional[str] = None
 
 
 @router.post("/email/send-test")
@@ -534,11 +535,21 @@ def email_send_test(
 ):
     creds = resolve_user_sending_creds(db, current_user)
     subject = "Mail Merge Verification - Smoke Test"
+    sig_block = ""
+    if body.signature_html and body.signature_html.strip():
+        sig_block = (
+            '<div data-signature="true" style="margin-top:18px;padding-top:12px;'
+            'border-top:1px solid #e2e8f0;">'
+            f"{body.signature_html.strip()}"
+            "</div>"
+        )
     html = (
-        "<html><body>"
-        "<h2>Mail Merge Smoke Test</h2>"
+        "<html><body style=\"font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; "
+        "font-size: 14.5px; line-height: 1.65; color: #1e293b;\">"
+        "<h2 style=\"margin:0 0 10px;font-size:18px;color:#0f172a;\">Mail Merge Smoke Test</h2>"
         "<p>This email confirms that your outgoing mail delivery is configured and functioning correctly.</p>"
         f"<p>Sender: <b>{creds['sender_name']} &lt;{creds['sender_email']}&gt;</b></p>"
+        f"{sig_block}"
         "</body></html>"
     )
     try:

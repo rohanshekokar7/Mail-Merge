@@ -185,10 +185,16 @@ export default function Settings() {
         s.id === selectedSigId ? { ...s, name, content: sigHtml } : s,
       );
       persistSignatures(next);
+      if (localStorage.getItem('mailmerge_default_signature_id') === null) {
+        handleDefaultSigChange(selectedSigId);
+      }
     } else {
       const newSig: EmailSignature = { id: `sig-${Date.now()}`, name, content: sigHtml };
       persistSignatures([...signatures, newSig]);
       setSelectedSigId(newSig.id);
+      if (!defaultSigId) {
+        handleDefaultSigChange(newSig.id);
+      }
     }
     setSigSavedNotice('Signature saved.');
     setTimeout(() => setSigSavedNotice(null), 3000);
@@ -304,7 +310,12 @@ export default function Settings() {
   });
 
   const sendTest = useMutation({
-    mutationFn: (to: string) => sendTestEmail(to),
+    mutationFn: (to: string) => {
+      const activeSig = defaultSigId
+        ? signatures.find((s) => s.id === defaultSigId)
+        : null;
+      return sendTestEmail(to, activeSig?.content || null);
+    },
     onMutate: () => setSendTestMsg(null),
     onSuccess: (res) => {
       setSendTestMsg({ kind: 'ok', text: `Test email sent to ${res.to}. Check the inbox.` });
@@ -710,7 +721,14 @@ export default function Settings() {
                           : 'text-slate-700 hover:bg-slate-100'
                       }`}
                     >
-                      <span className="truncate">{sig.name}</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">{sig.name}</span>
+                        {defaultSigId === sig.id && (
+                          <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold shrink-0">
+                            Active
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -751,17 +769,38 @@ export default function Settings() {
                   <SignatureEditor value={sigHtml} onChange={setSigHtml} />
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  {sigSavedNotice && (
-                    <span className="text-xs text-emerald-600 font-medium">{sigSavedNotice}</span>
+                <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                  {selectedSigId && defaultSigId !== selectedSigId ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleDefaultSigChange(selectedSigId);
+                        setSigSavedNotice('Activated as default signature for new emails.');
+                        setTimeout(() => setSigSavedNotice(null), 3000);
+                      }}
+                      className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      Activate for New Emails
+                    </button>
+                  ) : selectedSigId && defaultSigId === selectedSigId ? (
+                    <span className="text-xs text-emerald-700 font-semibold">
+                      Active for outgoing emails
+                    </span>
+                  ) : (
+                    <span />
                   )}
-                  <button
-                    type="button"
-                    onClick={handleSaveSig}
-                    className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
-                  >
-                    Save Signature
-                  </button>
+                  <div className="flex items-center gap-2 ml-auto">
+                    {sigSavedNotice && (
+                      <span className="text-xs text-emerald-600 font-medium">{sigSavedNotice}</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleSaveSig}
+                      className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      Save Signature
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

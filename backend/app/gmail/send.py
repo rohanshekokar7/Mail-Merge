@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import re
+import secrets
 import smtplib
 import socket
 from email import encoders
@@ -15,6 +16,52 @@ from ..settings_store import resolve_base_url, resolve_email_creds
 from ..tracking.unsubscribe import build_unsubscribe_url
 from .auth import format_mail_auth_error, open_authenticated_smtp
 from .oauth import send_via_gmail_api
+
+
+_DATA_URI_IMG_RE = re.compile(
+    r'(<img\b[^>]*?\bsrc=["\'])data:image/([a-zA-Z0-9.+\-]+);base64,([A-Za-z0-9+/=\s]+)(["\'][^>]*>)',
+    re.IGNORECASE,
+)
+
+
+def _extract_inline_data_images(html: str, domain: str) -> tuple[str, list[MIMEBase]]:
+    """Convert `<img src="data:image/...;base64,...">` (e.g. uploaded signature images/logos)
+    into RFC 2387 inline `cid:` MIME parts because Gmail strips `data:` URI images."""
+    if not html or "data:image/" not in html.lower():
+        return html, []
+
+    inline_parts: list[MIMEBase] = []
+    seq = 0
+
+    def _replace(match: re.Match[str]) -> str:
+        nonlocal seq
+        prefix, raw_sub, b64_payload, suffix = (
+            match.group(1),
+            match.group(2).lower(),
+            match.group(3),
+            match.group(4),
+        )
+        try:
+            clean_b64 = re.sub(r"\s+", "", b64_payload)
+            img_bytes = base64.b64decode(clean_b64)
+        except Exception:
+            return match.group(0)
+
+        seq += 1
+        subtype = "jpeg" if raw_sub == "jpg" else raw_sub
+        ext = "svg" if "svg" in subtype else subtype.split("+")[0]
+        cid_token = f"inline-{seq}-{secrets.token_hex(5)}@{domain}"
+
+        part = MIMEBase("image", subtype)
+        part.set_payload(img_bytes)
+        encoders.encode_base64(part)
+        part.add_header("Content-ID", f"<{cid_token}>")
+        part.add_header("Content-Disposition", "inline", filename=f"signature-{seq}.{ext}")
+        inline_parts.append(part)
+        return f"{prefix}cid:{cid_token}{suffix}"
+
+    rewritten_html = _DATA_URI_IMG_RE.sub(_replace, html)
+    return rewritten_html, inline_parts
 
 
 def _html_to_text(html: str) -> str:
@@ -69,9 +116,18 @@ def send_email(
     if fmt == "plaintext":
         body_part = MIMEText(body, "plain", "utf-8")
     else:
-        body_part = MIMEMultipart("alternative")
-        body_part.attach(MIMEText(_html_to_text(body), "plain", "utf-8"))
-        body_part.attach(MIMEText(body, "html", "utf-8"))
+        rewritten_html, inline_images = _extract_inline_data_images(body, domain)
+        alt_part = MIMEMultipart("alternative")
+        alt_part.attach(MIMEText(_html_to_text(rewritten_html), "plain", "utf-8"))
+        alt_part.attach(MIMEText(rewritten_html, "html", "utf-8"))
+        if inline_images:
+            related_part = MIMEMultipart("related")
+            related_part.attach(alt_part)
+            for img_part in inline_images:
+                related_part.attach(img_part)
+            body_part = related_part
+        else:
+            body_part = alt_part
 
     valid_attachments = [a for a in (attachments or []) if isinstance(a, dict) and a.get("content_b64")]
     if valid_attachments:

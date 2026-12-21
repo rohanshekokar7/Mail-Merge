@@ -127,12 +127,59 @@ const emitStorageUpdate = () => {
   window.dispatchEvent(new CustomEvent('mailmerge-storage-updated'));
 };
 
+function stripSignatureBlocks(html: string): string {
+  if (!html) return '';
+  if (typeof document === 'undefined') {
+    return html
+      .replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '')
+      .trimEnd();
+  }
+  const container = document.createElement('div');
+  container.innerHTML = html;
+  container.querySelectorAll('[data-signature="true"]').forEach((node) => node.remove());
+  return container.innerHTML.trimEnd();
+}
+
+function hasSignatureBlock(html: string): boolean {
+  if (!html) return false;
+  if (typeof document === 'undefined') {
+    return /data-signature=["']true["']/i.test(html);
+  }
+  const container = document.createElement('div');
+  container.innerHTML = html;
+  return container.querySelector('[data-signature="true"]') !== null;
+}
+
+function detectSignatureIdInHtml(html: string): string | null {
+  if (!html || typeof document === 'undefined') return null;
+  const container = document.createElement('div');
+  container.innerHTML = html;
+  const el = container.querySelector('[data-signature="true"]');
+  if (!el) return null;
+  return el.getAttribute('data-signature-id') || null;
+}
+
+function attachSignatureBlock(html: string, sig: EmailSignature | null | undefined): string {
+  const base = stripSignatureBlocks(html);
+  if (!sig || !sig.content.trim()) return base;
+  return `${base}<div data-signature="true" data-signature-id="${sig.id}" style="margin-top:16px;">${sig.content}</div>`;
+}
+
+function readStoredDefaultSignature(): { list: EmailSignature[]; defaultSig: EmailSignature | null } {
+  try {
+    const saved = localStorage.getItem('mailmerge_signatures');
+    const list: EmailSignature[] = saved ? JSON.parse(saved) : DEFAULT_SIGNATURES;
+    const defId = localStorage.getItem('mailmerge_default_signature_id');
+    const defaultSig = defId ? list.find((s) => s.id === defId) || null : null;
+    return { list, defaultSig };
+  } catch {
+    return { list: DEFAULT_SIGNATURES, defaultSig: null };
+  }
+}
+
 function stripSignatureAndHtml(html: string): string {
   if (!html) return '';
-  const withoutSig = html.replace(
-    /<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi,
-    '',
-  );
+  const withoutSig = stripSignatureBlocks(html);
   return withoutSig
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
@@ -349,6 +396,30 @@ export default function MailMerge() {
   const [showSubjectColPicker, setShowSubjectColPicker] = useState(false);
   const insertTokenRef = useRef<((tag: string) => void) | null>(null);
 
+  // Signature State
+  const [signatures, setSignatures] = useState<EmailSignature[]>(
+    () => readStoredDefaultSignature().list,
+  );
+  const [activeSignatureId, setActiveSignatureId] = useState<string | null>(
+    () => readStoredDefaultSignature().defaultSig?.id ?? null,
+  );
+  const [showSignatureMenu, setShowSignatureMenu] = useState(false);
+  const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const [editingSigId, setEditingSigId] = useState<string | null>(null);
+  const [sigNameInput, setSigNameInput] = useState('');
+  const [sigContentInput, setSigContentInput] = useState('');
+  const signatureMenuRef = useRef<HTMLDivElement>(null);
+
+  const ensureActiveSignatureOnHtml = useCallback(
+    (html: string): string => {
+      if (!activeSignatureId) return html;
+      if (hasSignatureBlock(html)) return html;
+      const sig = signatures.find((s) => s.id === activeSignatureId);
+      return sig ? attachSignatureBlock(html, sig) : html;
+    },
+    [activeSignatureId, signatures],
+  );
+
   // Sending, Schedule Send & Toast State
   const [isSending, setIsSending] = useState(false);
   const [toast, setToast] = useState<{
@@ -455,8 +526,24 @@ export default function MailMerge() {
     }
     setIsSendingQuickReply(true);
     try {
+      let outboundReplyHtml = trimmed;
+      try {
+        const replySigId = localStorage.getItem('mailmerge_reply_signature_id');
+        if (replySigId) {
+          const { list } = readStoredDefaultSignature();
+          const replySig = list.find((s) => s.id === replySigId);
+          if (replySig && !hasSignatureBlock(outboundReplyHtml)) {
+            outboundReplyHtml = attachSignatureBlock(
+              `<p>${outboundReplyHtml.replace(/\n/g, '<br/>')}</p>`,
+              replySig,
+            );
+          }
+        }
+      } catch {
+        // ignore storage read error
+      }
       const res = await sendInboxQuickReply(selectedReply.event_id, {
-        body: trimmed,
+        body: outboundReplyHtml,
         format: 'html',
         stage: stageOverride,
       });
@@ -533,11 +620,14 @@ export default function MailMerge() {
 
   // Reset composer state cleanly when starting a brand-new mail merge
   const prepareFreshDraftSession = useCallback(() => {
+    const { list, defaultSig } = readStoredDefaultSignature();
+    setSignatures(list);
     draftIdRef.current = null;
     setActiveDraftId(null);
     setDraftSaveState('idle');
     setSubject('');
-    setBody(DEFAULT_BODY_HTML);
+    setActiveSignatureId(defaultSig ? defaultSig.id : null);
+    setBody(defaultSig ? attachSignatureBlock(DEFAULT_BODY_HTML, defaultSig) : DEFAULT_BODY_HTML);
     setFollowUps([]);
     setActiveStepTab(0);
     setCcEmails('');
@@ -568,8 +658,10 @@ export default function MailMerge() {
       sessionStorage.removeItem('mailmerge_preload_template');
       const tpl = JSON.parse(raw);
       prepareFreshDraftSession();
+      const { defaultSig } = readStoredDefaultSignature();
       setSubject(tpl.subject || '');
-      setBody(tpl.body || DEFAULT_BODY_HTML);
+      const initialTplBody = tpl.body || DEFAULT_BODY_HTML;
+      setBody(defaultSig ? attachSignatureBlock(initialTplBody, defaultSig) : initialTplBody);
       const embeddedFollowUps: MailMergeFollowUpStep[] = Array.isArray(tpl.follow_ups)
         ? tpl.follow_ups
             .filter((f: any) => f && typeof f.body_template === 'string' && f.body_template.trim())
@@ -577,7 +669,9 @@ export default function MailMerge() {
               delay_days: Number(f.delay_days) || 3,
               condition: f.condition === 'not_opened' ? 'not_opened' : 'no_reply',
               subject_template: f.subject_template || null,
-              body_template: f.body_template,
+              body_template: defaultSig
+                ? attachSignatureBlock(f.body_template, defaultSig)
+                : f.body_template,
             }))
         : [];
       setFollowUps(embeddedFollowUps);
@@ -598,7 +692,14 @@ export default function MailMerge() {
   }, [prepareFreshDraftSession, showToastMessage]);
 
   const applyTemplateToComposer = (tpl: Template) => {
-    const tplBody = tpl.body || DEFAULT_BODY_HTML;
+    const activeSigObj = activeSignatureId
+      ? signatures.find((s) => s.id === activeSignatureId) || null
+      : readStoredDefaultSignature().defaultSig;
+    if (activeSigObj && !activeSignatureId) {
+      setActiveSignatureId(activeSigObj.id);
+    }
+    const rawTplBody = tpl.body || DEFAULT_BODY_HTML;
+    const tplBody = activeSigObj ? attachSignatureBlock(rawTplBody, activeSigObj) : rawTplBody;
     const embeddedFollowUps: MailMergeFollowUpStep[] = Array.isArray(tpl.follow_ups)
       ? tpl.follow_ups
           .filter((f) => f && typeof f.body_template === 'string' && f.body_template.trim())
@@ -606,7 +707,9 @@ export default function MailMerge() {
             delay_days: Number(f.delay_days) || 3,
             condition: f.condition === 'not_opened' ? 'not_opened' : 'no_reply',
             subject_template: f.subject_template || null,
-            body_template: f.body_template,
+            body_template: activeSigObj
+              ? attachSignatureBlock(f.body_template, activeSigObj)
+              : f.body_template,
           }))
       : [];
 
@@ -761,11 +864,27 @@ export default function MailMerge() {
   };
 
   const openSavedDraftInComposer = (draft: MailMergeDraftItem) => {
+    const { list, defaultSig } = readStoredDefaultSignature();
+    setSignatures(list);
     draftIdRef.current = draft.id;
     setActiveDraftId(draft.id);
     setDraftSaveState('saved');
     setSubject(draft.subject || '');
-    setBody(draft.body || DEFAULT_BODY_HTML);
+    const draftBody = draft.body || DEFAULT_BODY_HTML;
+    const detectedId = detectSignatureIdInHtml(draftBody);
+    if (detectedId && list.some((s) => s.id === detectedId)) {
+      setActiveSignatureId(detectedId);
+      setBody(draftBody);
+    } else if (hasSignatureBlock(draftBody)) {
+      setActiveSignatureId(defaultSig?.id ?? list[0]?.id ?? null);
+      setBody(draftBody);
+    } else if (defaultSig) {
+      setActiveSignatureId(defaultSig.id);
+      setBody(attachSignatureBlock(draftBody, defaultSig));
+    } else {
+      setActiveSignatureId(null);
+      setBody(draftBody);
+    }
     setFollowUps(Array.isArray(draft.follow_ups) ? draft.follow_ups : []);
     setActiveStepTab(0);
     setCcEmails(draft.cc || '');
@@ -890,10 +1009,14 @@ export default function MailMerge() {
 
   const addFollowUpStep = () => {
     const preset = FOLLOW_UP_PRESETS[Math.min(followUps.length, FOLLOW_UP_PRESETS.length - 1)];
+    const activeSigObj = activeSignatureId
+      ? signatures.find((s) => s.id === activeSignatureId) || null
+      : null;
+    const baseFuBody = preset?.body ?? FOLLOW_UP_PRESETS[0].body;
     const newStep: MailMergeFollowUpStep = {
       delay_days: preset?.delay ?? 3,
       condition: 'no_reply',
-      body_template: preset?.body ?? FOLLOW_UP_PRESETS[0].body,
+      body_template: activeSigObj ? attachSignatureBlock(baseFuBody, activeSigObj) : baseFuBody,
     };
     const nextLen = followUps.length + 1;
     setFollowUps((prev) => [...prev, newStep]);
@@ -909,11 +1032,16 @@ export default function MailMerge() {
     });
   };
 
+  const previewBodyWithSignature = useMemo(
+    () => ensureActiveSignatureOnHtml(activeEditorBody),
+    [activeEditorBody, ensureActiveSignatureOnHtml],
+  );
+
   const { data: livePreview, isLoading: isPreviewLoading } = useQuery({
     queryKey: [
       'mail-merge-live-preview',
       activePreviewSubject,
-      activeEditorBody,
+      previewBodyWithSignature,
       activePreviewRecipient?.email,
       safePreviewIdx,
       activeStepTab,
@@ -921,7 +1049,7 @@ export default function MailMerge() {
     queryFn: () =>
       previewMailMerge({
         subject_template: activePreviewSubject,
-        body_template: activeEditorBody,
+        body_template: previewBodyWithSignature,
         format: 'html',
         recipient: activePreviewRecipient
           ? {
@@ -983,23 +1111,6 @@ export default function MailMerge() {
     showToastMessage(`Fixed ${typoMap.size} email domain typo(s).`, 'success');
   };
 
-  // Signature State
-  const [signatures, setSignatures] = useState<EmailSignature[]>(() => {
-    try {
-      const saved = localStorage.getItem('mailmerge_signatures');
-      return saved ? JSON.parse(saved) : DEFAULT_SIGNATURES;
-    } catch {
-      return DEFAULT_SIGNATURES;
-    }
-  });
-  const [activeSignatureId, setActiveSignatureId] = useState<string | null>(null);
-  const [showSignatureMenu, setShowSignatureMenu] = useState(false);
-  const [showSignatureModal, setShowSignatureModal] = useState(false);
-  const [editingSigId, setEditingSigId] = useState<string | null>(null);
-  const [sigNameInput, setSigNameInput] = useState('');
-  const [sigContentInput, setSigContentInput] = useState('');
-  const signatureMenuRef = useRef<HTMLDivElement>(null);
-
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (signatureMenuRef.current && !signatureMenuRef.current.contains(e.target as Node)) {
@@ -1018,24 +1129,12 @@ export default function MailMerge() {
 
   useEffect(() => {
     if (!isComposeOpen) return;
-    try {
-      const saved = localStorage.getItem('mailmerge_signatures');
-      const list: EmailSignature[] = saved ? JSON.parse(saved) : DEFAULT_SIGNATURES;
-      setSignatures(list);
+    const { list, defaultSig } = readStoredDefaultSignature();
+    setSignatures(list);
 
-      const defId = localStorage.getItem('mailmerge_default_signature_id');
-      if (defId && draftIdRef.current === null) {
-        const defSig = list.find((s) => s.id === defId);
-        if (defSig) {
-          setActiveSignatureId(defSig.id);
-          setBody((prev) => {
-            if (/data-signature=["']true["']/i.test(prev)) return prev;
-            return `${prev}<div data-signature="true" style="margin-top:16px;">${defSig.content}</div>`;
-          });
-        }
-      }
-    } catch {
-      // ignore
+    if (defaultSig && draftIdRef.current === null) {
+      setActiveSignatureId((cur) => cur ?? defaultSig.id);
+      setBody((prev) => (hasSignatureBlock(prev) ? prev : attachSignatureBlock(prev, defaultSig)));
     }
   }, [isComposeOpen]);
 
@@ -1049,19 +1148,21 @@ export default function MailMerge() {
   };
 
   const applySignature = (sigId: string | null) => {
-    const stripped = body
-      .replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '')
-      .trimEnd();
     if (!sigId) {
-      setBody(stripped);
+      setBody((prev) => stripSignatureBlocks(prev));
+      setFollowUps((prev) =>
+        prev.map((fu) => ({ ...fu, body_template: stripSignatureBlocks(fu.body_template) })),
+      );
       setActiveSignatureId(null);
       setShowSignatureMenu(false);
       return;
     }
     const sig = signatures.find((s) => s.id === sigId);
     if (!sig) return;
-    const sigHtml = `<div data-signature="true" style="margin-top:16px;">${sig.content}</div>`;
-    setBody(`${stripped}${sigHtml}`);
+    setBody((prev) => attachSignatureBlock(prev, sig));
+    setFollowUps((prev) =>
+      prev.map((fu) => ({ ...fu, body_template: attachSignatureBlock(fu.body_template, sig) })),
+    );
     setActiveSignatureId(sig.id);
     setShowSignatureMenu(false);
   };
@@ -1089,16 +1190,20 @@ export default function MailMerge() {
     }
 
     if (editingSigId) {
-      const updated = signatures.map((s) =>
-        s.id === editingSigId ? { ...s, name: trimmedName, content: htmlContent } : s,
-      );
+      const updatedSig: EmailSignature = {
+        id: editingSigId,
+        name: trimmedName,
+        content: htmlContent,
+      };
+      const updated = signatures.map((s) => (s.id === editingSigId ? updatedSig : s));
       persistSignatures(updated);
       if (activeSignatureId === editingSigId) {
-        const stripped = body
-          .replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '')
-          .trimEnd();
-        setBody(
-          `${stripped}<div data-signature="true" style="margin-top:16px;">${htmlContent}</div>`,
+        setBody((prev) => attachSignatureBlock(prev, updatedSig));
+        setFollowUps((prev) =>
+          prev.map((fu) => ({
+            ...fu,
+            body_template: attachSignatureBlock(fu.body_template, updatedSig),
+          })),
         );
       }
     } else {
@@ -1109,11 +1214,19 @@ export default function MailMerge() {
       };
       const updated = [...signatures, newSig];
       persistSignatures(updated);
-      const stripped = body
-        .replace(/<div[^>]*data-signature=["']true["'][^>]*>[\s\S]*?<\/div>/gi, '')
-        .trimEnd();
-      setBody(
-        `${stripped}<div data-signature="true" style="margin-top:16px;">${htmlContent}</div>`,
+      try {
+        if (!localStorage.getItem('mailmerge_default_signature_id')) {
+          localStorage.setItem('mailmerge_default_signature_id', newSig.id);
+        }
+      } catch {
+        // ignore
+      }
+      setBody((prev) => attachSignatureBlock(prev, newSig));
+      setFollowUps((prev) =>
+        prev.map((fu) => ({
+          ...fu,
+          body_template: attachSignatureBlock(fu.body_template, newSig),
+        })),
       );
       setActiveSignatureId(newSig.id);
     }
@@ -1678,10 +1791,18 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       await saveChainRef.current;
       const originatingDraftId = draftIdRef.current;
 
+      const finalInitialBody = ensureActiveSignatureOnHtml(body);
+      const finalFollowUps = followUps
+        .filter((f) => f.body_template.trim().length > 0)
+        .map((f) => ({
+          ...f,
+          body_template: ensureActiveSignatureOnHtml(f.body_template),
+        }));
+
       const res = await executeMailMerge({
         campaign_name: subject.slice(0, 60) || 'Mail Merge',
         subject_template: subject,
-        body_template: body,
+        body_template: finalInitialBody,
         format: 'html',
         recipients: recipients.map((r) => ({
           email: r.email,
@@ -1706,7 +1827,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         source_name: csvFileName || undefined,
         source_headers: csvHeaders.length > 0 ? csvHeaders : undefined,
         source_rows: sourceRawRows.length > 0 ? sourceRawRows : undefined,
-        follow_ups: followUps.filter((f) => f.body_template.trim().length > 0),
+        follow_ups: finalFollowUps,
       });
 
       draftIdRef.current = null;
@@ -1764,10 +1885,18 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       await saveChainRef.current;
       const originatingDraftId = draftIdRef.current;
 
+      const finalInitialBody = ensureActiveSignatureOnHtml(body);
+      const finalFollowUps = followUps
+        .filter((f) => f.body_template.trim().length > 0)
+        .map((f) => ({
+          ...f,
+          body_template: ensureActiveSignatureOnHtml(f.body_template),
+        }));
+
       const schedRes = await executeMailMerge({
         campaign_name: subject.slice(0, 60) || 'Scheduled Mail Merge',
         subject_template: subject,
-        body_template: body,
+        body_template: finalInitialBody,
         format: 'html',
         recipients: recipients.map((r) => ({
           email: r.email,
@@ -1793,7 +1922,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         source_name: csvFileName || undefined,
         source_headers: csvHeaders.length > 0 ? csvHeaders : undefined,
         source_rows: sourceRawRows.length > 0 ? sourceRawRows : undefined,
-        follow_ups: followUps.filter((f) => f.body_template.trim().length > 0),
+        follow_ups: finalFollowUps,
       });
 
       draftIdRef.current = null;
@@ -1834,10 +1963,16 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         custom_fields: { company_name: 'Acme Corp', poc: 'Alex' },
       };
 
+      const testSubjectTpl =
+        activeStepTab > 0 ? activePreviewSubject : subject || 'Test Mail Merge';
+      const testBodyTpl = ensureActiveSignatureOnHtml(
+        activeStepTab > 0 ? activeEditorBody : body,
+      );
+
       await sendTestMailMerge({
         test_email: testEmailAddress,
-        subject_template: subject || 'Test Mail Merge',
-        body_template: body,
+        subject_template: testSubjectTpl,
+        body_template: testBodyTpl,
         format: 'html',
         recipient_data: {
           email: sampleRec.email,
@@ -3972,15 +4107,21 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                               <button
                                 key={preset.label}
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const activeSigObj = activeSignatureId
+                                    ? signatures.find((s) => s.id === activeSignatureId) || null
+                                    : null;
+                                  const nextPresetBody = activeSigObj
+                                    ? attachSignatureBlock(preset.body, activeSigObj)
+                                    : preset.body;
                                   setFollowUps((prev) =>
                                     prev.map((it, idx) =>
                                       idx === activeStepTab - 1
-                                        ? { ...it, body_template: preset.body }
+                                        ? { ...it, body_template: nextPresetBody }
                                         : it,
                                     ),
-                                  )
-                                }
+                                  );
+                                }}
                                 className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[11px] text-slate-700 font-medium cursor-pointer"
                               >
                                 {preset.label}
@@ -4501,16 +4642,21 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                       <button
                         type="button"
                         onClick={() => setShowSignatureMenu((prev) => !prev)}
-                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                        className={`px-2 py-1.5 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5 text-xs font-medium ${
                           activeSignatureId
-                            ? 'text-[#0b57d0] bg-blue-50 hover:bg-blue-100'
+                            ? 'text-[#0b57d0] bg-blue-50 hover:bg-blue-100 border border-blue-200/80'
                             : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
                         }`}
-                        title="Insert signature"
+                        title="Choose or manage email signature"
                       >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9}>
+                        <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
                         </svg>
+                        <span className="hidden md:inline max-w-[120px] truncate">
+                          {activeSignatureId
+                            ? signatures.find((s) => s.id === activeSignatureId)?.name || 'Signature'
+                            : 'Signature'}
+                        </span>
                       </button>
 
                       {showSignatureMenu && (

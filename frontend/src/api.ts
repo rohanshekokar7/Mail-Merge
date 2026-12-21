@@ -359,11 +359,11 @@ export const getEmailStatus = () =>
 export const testEmailConnection = () =>
   http.post<EmailStatus>('/api/auth/email/test').then((r) => r.data);
 
-export const sendTestEmail = (to: string) =>
+export const sendTestEmail = (to: string, signature_html?: string | null) =>
   http
     .post<{ sent: boolean; to: string; message_id: string }>(
       '/api/auth/email/send-test',
-      { to },
+      { to, signature_html: signature_html || undefined },
     )
     .then((r) => r.data);
 
