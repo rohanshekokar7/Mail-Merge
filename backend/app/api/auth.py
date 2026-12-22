@@ -96,6 +96,8 @@ def _serialize_user(user: User) -> dict:
         "email": user.email,
         "name": user.name,
         "role": user.role.value if hasattr(user.role, "value") else str(user.role),
+        "designation": getattr(user, "designation", "associate_manager") or "associate_manager",
+        "portfolio": getattr(user, "portfolio", None),
         "is_active": user.is_active,
         "sender_name": user.sender_name or user.name,
         "smtp_host": user.smtp_host,

@@ -3897,40 +3897,72 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
 
                     <div ref={subjectPickerRef} className="relative border-b border-slate-200 bg-white shrink-0">
                       {activeFollowUp ? (
-                        <div className="px-3.5 sm:px-4 py-2 bg-blue-50/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div className="flex flex-wrap items-center gap-1.5 text-slate-700 flex-1 min-w-[260px]">
-                            <span className="font-semibold text-slate-800">Auto-send</span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={60}
-                              value={activeFollowUp.delay_days}
-                              onChange={(e) => {
-                                const days = Math.max(1, Math.min(60, Number(e.target.value) || 3));
-                                setFollowUps((prev) =>
-                                  prev.map((it, idx) =>
-                                    idx === activeStepTab - 1 ? { ...it, delay_days: days } : it,
-                                  ),
-                                );
-                              }}
-                              className="w-14 px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-center focus:outline-none focus:border-[#0b57d0]"
-                            />
-                            <span>days after Step {activeStepTab} if</span>
-                            <select
-                              value={activeFollowUp.condition || 'no_reply'}
-                              onChange={(e) => {
-                                const cond = e.target.value as 'no_reply' | 'not_opened';
-                                setFollowUps((prev) =>
-                                  prev.map((it, idx) =>
-                                    idx === activeStepTab - 1 ? { ...it, condition: cond } : it,
-                                  ),
-                                );
-                              }}
-                              className="px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
-                            >
-                              <option value="no_reply">No Reply (Recommended)</option>
-                              <option value="not_opened">Not Opened</option>
-                            </select>
+                        <div>
+                          <div className="px-3.5 sm:px-4 py-2 bg-blue-50/40 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                              <span className="font-semibold text-slate-800">Auto-send</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={60}
+                                value={activeFollowUp.delay_days}
+                                onChange={(e) => {
+                                  const days = Math.max(1, Math.min(60, Number(e.target.value) || 3));
+                                  setFollowUps((prev) =>
+                                    prev.map((it, idx) =>
+                                      idx === activeStepTab - 1 ? { ...it, delay_days: days } : it,
+                                    ),
+                                  );
+                                }}
+                                className="w-14 px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-center focus:outline-none focus:border-[#0b57d0]"
+                              />
+                              <span>days after Step {activeStepTab} if</span>
+                              <select
+                                value={activeFollowUp.condition || 'no_reply'}
+                                onChange={(e) => {
+                                  const cond = e.target.value as 'no_reply' | 'not_opened';
+                                  setFollowUps((prev) =>
+                                    prev.map((it, idx) =>
+                                      idx === activeStepTab - 1 ? { ...it, condition: cond } : it,
+                                    ),
+                                  );
+                                }}
+                                className="px-2 py-0.5 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
+                              >
+                                <option value="no_reply">No Reply (Recommended)</option>
+                                <option value="not_opened">Not Opened</option>
+                              </select>
+                            </div>
+
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mr-0.5">
+                                Presets:
+                              </span>
+                              {FOLLOW_UP_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  onClick={() =>
+                                    setFollowUps((prev) =>
+                                      prev.map((it, idx) =>
+                                        idx === activeStepTab - 1
+                                          ? { ...it, body_template: preset.body }
+                                          : it,
+                                      ),
+                                    )
+                                  }
+                                  className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[11px] text-slate-700 font-medium cursor-pointer"
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="px-3.5 sm:px-4 py-2 flex items-center gap-2 bg-white">
+                            <span className="text-xs font-semibold text-slate-500 w-14 select-none shrink-0">
+                              Subject
+                            </span>
                             <input
                               ref={followUpSubjectInputRef}
                               type="text"
@@ -3947,41 +3979,21 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                                 );
                               }}
                               placeholder={`Subject (default: Re: ${subject || 'Initial Subject'}) — supports {{ column }}`}
-                              className="flex-1 min-w-[200px] px-2.5 py-0.5 text-xs bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#0b57d0]"
+                              className="w-full min-w-0 text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none bg-transparent"
                             />
                             <button
                               type="button"
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => setShowSubjectColPicker((p) => !p)}
-                              className="px-2 py-0.5 rounded-md bg-white hover:bg-blue-50 text-[#0b57d0] border border-blue-200 text-[11px] font-semibold cursor-pointer shrink-0"
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer shrink-0 ${
+                                showSubjectColPicker
+                                  ? 'bg-[#0b57d0] text-white border-[#0b57d0]'
+                                  : 'bg-blue-50/80 hover:bg-blue-100 text-[#0b57d0] border-blue-200'
+                              }`}
                               title="Insert personalized sheet/CSV column into Follow-Up Subject"
                             >
-                              + Subject Column
+                              <span>+ Subject Column</span>
                             </button>
-                          </div>
-
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mr-0.5">
-                              Presets:
-                            </span>
-                            {FOLLOW_UP_PRESETS.map((preset) => (
-                              <button
-                                key={preset.label}
-                                type="button"
-                                onClick={() =>
-                                  setFollowUps((prev) =>
-                                    prev.map((it, idx) =>
-                                      idx === activeStepTab - 1
-                                        ? { ...it, body_template: preset.body }
-                                        : it,
-                                    ),
-                                  )
-                                }
-                                className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[11px] text-slate-700 font-medium cursor-pointer"
-                              >
-                                {preset.label}
-                              </button>
-                            ))}
                           </div>
                         </div>
                       ) : (

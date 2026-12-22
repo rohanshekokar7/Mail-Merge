@@ -102,11 +102,19 @@ class Template(Base):
     category: Mapped[str] = mapped_column(String(64), nullable=False, default="General")
     follow_ups: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON, default=list)
     is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
 
 
 class UserRole(str, enum.Enum):
     admin = "admin"
     user = "user"
+
+
+class UserDesignation(str, enum.Enum):
+    student_advisor = "student_advisor"
+    student_coordinator = "student_coordinator"
+    senior_manager = "senior_manager"
+    associate_manager = "associate_manager"
 
 
 class User(Base):
@@ -118,6 +126,8 @@ class User(Base):
     hashed_password: Mapped[str] = mapped_column(String(512), nullable=False)
     salt: Mapped[str] = mapped_column(String(64), nullable=False)
     role: Mapped[UserRole] = mapped_column(SAEnum(UserRole), default=UserRole.user, nullable=False)
+    designation: Mapped[str] = mapped_column(String(64), default=UserDesignation.associate_manager.value, nullable=False)
+    portfolio: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     # Personal SMTP Credentials ("mails will send by that registered mail only")

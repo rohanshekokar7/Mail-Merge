@@ -428,11 +428,21 @@ def _build_corpus(
     uid = current_user.id
     docs: list[dict[str, Any]] = []
 
-    # 1. Portfolio Templates (shared across authenticated cell members)
+    confidential_cmr_uids: set[int] = set()
+    if is_admin:
+        from .auth_utils import is_confidential_cmr_am
+        for u_row in db.scalars(select(User).where(User.designation == "associate_manager")).all():
+            if u_row.id != uid and is_confidential_cmr_am(u_row):
+                confidential_cmr_uids.add(u_row.id)
+
+    # 1. Portfolio Templates (scoped by user portfolio & hierarchy)
     if "template" in allowed_types:
+        from .auth_utils import can_view_template
         tpls = db.scalars(select(Template).order_by(Template.id.asc())).all()
         for t in tpls:
             if _GENERATED_MERGE_TPL_RE.match(t.name or ""):
+                continue
+            if not can_view_template(current_user, t.category):
                 continue
             body_txt = _strip_html_to_text(t.body)
             fu_list = t.follow_ups if isinstance(getattr(t, "follow_ups", None), list) else []
@@ -466,6 +476,8 @@ def _build_corpus(
         if not is_admin:
             cq = cq.where(Campaign.user_id == uid)
         for c in db.scalars(cq).all():
+            if c.user_id in confidential_cmr_uids:
+                continue
             show_owner = bool(
                 is_admin
                 and c.user
@@ -557,6 +569,8 @@ def _build_corpus(
                 .limit(200)
             )
         for ev, ct, _send, _enr, camp in db.execute(rq).all():
+            if camp and camp.user_id in confidential_cmr_uids:
+                continue
             ev_data = ev.data if isinstance(ev.data, dict) else {}
             subj = str(ev_data.get("subject") or (camp.name if camp else "Reply")).strip()
             body_txt = str(ev_data.get("body_text") or ev_data.get("snippet") or "").strip()
@@ -585,6 +599,8 @@ def _build_corpus(
         if not is_admin:
             dq = dq.where(MailMergeDraft.user_id == uid)
         for d in db.scalars(dq).all():
+            if d.user_id in confidential_cmr_uids:
+                continue
             recips = d.recipients if isinstance(d.recipients, list) else []
             recip_preview = " ".join(
                 f"{r.get('name', '')} {r.get('email', '')}"
@@ -623,6 +639,8 @@ def _build_corpus(
         if not is_admin:
             sq = sq.where(Campaign.user_id == uid)
         for s, enr, ct, camp, usr in db.execute(sq).all():
+            if camp and camp.user_id in confidential_cmr_uids:
+                continue
             st_val = s.status.value if hasattr(s.status, "value") else str(s.status)
             enr_stage = enr.stage.value if hasattr(enr.stage, "value") else str(enr.stage)
             subj = s.sent_subject or camp.name

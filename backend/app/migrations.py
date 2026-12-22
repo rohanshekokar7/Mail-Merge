@@ -43,6 +43,9 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("campaigns", "source_type", "VARCHAR(32)"),
     ("campaigns", "source_name", "VARCHAR(255)"),
     ("campaigns", "source_data", "TEXT"),
+    ("users", "designation", "VARCHAR(64) NOT NULL DEFAULT 'associate_manager'"),
+    ("users", "portfolio", "VARCHAR(128)"),
+    ("templates", "created_by_user_id", "INTEGER"),
 ]
 
 
@@ -73,6 +76,28 @@ def apply_migrations(engine: Engine) -> None:
                     text("UPDATE enrollments SET stage = :new WHERE stage = :old"),
                     {"new": new, "old": old},
                 )
+
+        # Normalize legacy/typo portfolio names (e.g. "Web Devlopment" -> "Web")
+        if insp.has_table("users"):
+            from .auth_utils import normalize_portfolios
+            rows = conn.execute(text("SELECT id, portfolio FROM users WHERE portfolio IS NOT NULL")).fetchall()
+            for row_id, raw_port in rows:
+                norm_port = normalize_portfolios(raw_port)
+                if norm_port != raw_port:
+                    conn.execute(
+                        text("UPDATE users SET portfolio = :p WHERE id = :id"),
+                        {"p": norm_port, "id": row_id},
+                    )
+        if insp.has_table("templates"):
+            from .auth_utils import normalize_portfolio
+            trows = conn.execute(text("SELECT id, category FROM templates WHERE category IS NOT NULL")).fetchall()
+            for row_id, raw_cat in trows:
+                norm_cat = normalize_portfolio(raw_cat)
+                if norm_cat and norm_cat != raw_cat:
+                    conn.execute(
+                        text("UPDATE templates SET category = :c WHERE id = :id"),
+                        {"c": norm_cat, "id": row_id},
+                    )
 
         # file_path was NOT NULL in original schema. SQLite can't drop NOT NULL
         # cleanly, so we just stop enforcing it at the ORM layer; existing rows
