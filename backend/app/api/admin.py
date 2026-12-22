@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import re
 import secrets
 from datetime import datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import case, distinct, func, or_, select
 from sqlalchemy.orm import Session
@@ -15,8 +17,15 @@ from ..auth_utils import (
     ALLOWED_EMAIL_POLICY_MSG,
     SUPER_ADMIN_EMAIL,
     get_current_admin,
+    get_current_admin_or_senior_manager,
+    get_user_portfolios,
     hash_password,
     is_allowed_portal_email,
+    is_confidential_cmr_am,
+    normalize_designation,
+    normalize_portfolio,
+    normalize_portfolios,
+    parse_portfolios,
 )
 from ..campaigns.render import render_preview
 from ..db import get_db
@@ -65,11 +74,18 @@ def _pct(num: int, denom: int) -> float:
     return round((num / denom) * 100.0, 1) if denom > 0 else 0.0
 
 
+def _confidential_cmr_am_ids(db: Session, viewer_id: int) -> list[int]:
+    users = db.scalars(select(User).where(User.designation == "associate_manager")).all()
+    return [u.id for u in users if u.id != viewer_id and is_confidential_cmr_am(u)]
+
+
 class AdminUserCreateRequest(BaseModel):
     email: EmailStr
     name: str = Field(min_length=1)
     password: Optional[str] = None
     role: UserRole = UserRole.user
+    designation: Optional[str] = "associate_manager"
+    portfolio: Optional[str] = None
     is_active: bool = True
     sender_name: Optional[str] = None
 
@@ -77,6 +93,8 @@ class AdminUserCreateRequest(BaseModel):
 class AdminUserUpdateRequest(BaseModel):
     name: Optional[str] = None
     role: Optional[UserRole] = None
+    designation: Optional[str] = None
+    portfolio: Optional[str] = None
     is_active: Optional[bool] = None
     reset_password: Optional[str] = None
     sender_name: Optional[str] = None
@@ -209,21 +227,42 @@ def get_admin_system_stats(
 @router.get("/users")
 def list_admin_users(
     role: Optional[str] = Query(None),
+    designation: Optional[str] = Query(None),
+    portfolio: Optional[str] = Query(None),
     is_active: Optional[bool] = Query(None),
     auth_mode: Optional[str] = Query(None, description="oauth | smtp | unconfigured"),
     search: Optional[str] = Query(None),
-    admin: User = Depends(get_current_admin),
+    viewer: User = Depends(get_current_admin_or_senior_manager),
     db: Session = Depends(get_db),
 ):
     now = datetime.utcnow()
     start_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    is_viewer_super = admin.email.strip().lower() == SUPER_ADMIN_EMAIL
+    is_viewer_admin = viewer.role == UserRole.admin
+    is_viewer_super = viewer.email.strip().lower() == SUPER_ADMIN_EMAIL
     q = select(User).order_by(User.created_at.desc())
-    if not is_viewer_super:
-        q = q.where(func.lower(User.email) != SUPER_ADMIN_EMAIL)
-    if role in {"admin", "user"}:
-        q = q.where(User.role == UserRole(role))
+
+    if not is_viewer_admin:
+        # Senior Manager: only see Associate Managers who share at least one portfolio
+        viewer_ports = [p.lower() for p in get_user_portfolios(viewer)]
+        if not viewer_ports:
+            return []
+        q = q.where(
+            User.role != UserRole.admin,
+            User.designation == "associate_manager",
+            User.portfolio.is_not(None),
+        )
+    else:
+        if not is_viewer_super:
+            q = q.where(func.lower(User.email) != SUPER_ADMIN_EMAIL)
+        if role in {"admin", "user"}:
+            q = q.where(User.role == UserRole(role))
+        if designation and designation.strip():
+            q = q.where(User.designation == normalize_designation(designation))
+        if portfolio and portfolio.strip():
+            if portfolio.strip().lower() == "__unassigned__":
+                q = q.where(User.portfolio.is_(None))
+
     if is_active is not None:
         q = q.where(User.is_active.is_(is_active))
     if search and search.strip():
@@ -233,12 +272,24 @@ def list_admin_users(
                 User.name.ilike(lk),
                 User.email.ilike(lk),
                 User.sender_name.ilike(lk),
+                User.portfolio.ilike(lk),
             )
         )
 
     users = db.scalars(q).all()
+    viewer_port_set = {p.lower() for p in get_user_portfolios(viewer)} if not is_viewer_admin else None
+    filter_norm_p = (
+        normalize_portfolio(portfolio)
+        if (is_viewer_admin and portfolio and portfolio.strip() and portfolio.strip().lower() != "__unassigned__")
+        else None
+    )
     results = []
     for u in users:
+        u_ports_lower = {p.lower() for p in get_user_portfolios(u)}
+        if viewer_port_set is not None and not (u_ports_lower & viewer_port_set):
+            continue
+        if filter_norm_p and filter_norm_p.lower() not in u_ports_lower:
+            continue
         has_google = bool(u.google_refresh_token)
         has_smtp = bool(u.smtp_password)
         if auth_mode == "oauth" and not has_google:
@@ -338,6 +389,8 @@ def list_admin_users(
                 "email": u.email,
                 "name": u.name,
                 "role": u.role.value if hasattr(u.role, "value") else str(u.role),
+                "designation": getattr(u, "designation", "associate_manager") or "associate_manager",
+                "portfolio": getattr(u, "portfolio", None),
                 "is_active": u.is_active,
                 "is_protected_admin": u.id == 1 or u.email.strip().lower() == SUPER_ADMIN_EMAIL,
                 "sender_name": u.sender_name or u.name,
@@ -370,6 +423,164 @@ def list_admin_users(
     return results
 
 
+@router.get("/portfolios/stats")
+def get_portfolio_stats(
+    viewer: User = Depends(get_current_admin_or_senior_manager),
+    db: Session = Depends(get_db),
+):
+    """Aggregate mail counts per portfolio; Senior Managers only see AMs in their portfolio."""
+    users = list_admin_users(
+        role=None,
+        designation=None,
+        portfolio=None,
+        is_active=None,
+        auth_mode=None,
+        search=None,
+        viewer=viewer,
+        db=db,
+    )
+    viewer_ports_allowed = (
+        {p.lower() for p in get_user_portfolios(viewer)}
+        if viewer.role != UserRole.admin
+        else None
+    )
+    buckets: dict[str, dict[str, Any]] = {}
+    for u in users:
+        u_ports = parse_portfolios(u.get("portfolio"))
+        if viewer_ports_allowed is not None:
+            u_ports = [p for p in u_ports if p.lower() in viewer_ports_allowed]
+        if not u_ports:
+            u_ports = ["Unassigned"]
+        for port_key in u_ports:
+            if port_key not in buckets:
+                buckets[port_key] = {
+                    "portfolio": port_key,
+                    "users_count": 0,
+                    "mails_sent": 0,
+                    "sent_today": 0,
+                    "mails_opened": 0,
+                    "mails_replied": 0,
+                    "mails_failed": 0,
+                    "mails_pending": 0,
+                    "members": [],
+                }
+            b = buckets[port_key]
+            b["users_count"] += 1
+            b["mails_sent"] += int(u.get("mails_sent") or 0)
+            b["sent_today"] += int(u.get("sent_today") or 0)
+            b["mails_opened"] += int(u.get("mails_opened") or 0)
+            b["mails_replied"] += int(u.get("mails_replied") or 0)
+            b["mails_failed"] += int(u.get("mails_failed") or 0)
+            b["mails_pending"] += int(u.get("mails_pending") or 0)
+            b["members"].append(u)
+
+    out = []
+    for b in buckets.values():
+        b["open_rate"] = _pct(b["mails_opened"], b["mails_sent"])
+        b["reply_rate"] = _pct(b["mails_replied"], b["mails_sent"])
+        b["members"].sort(key=lambda m: (-int(m.get("mails_sent") or 0), m.get("name") or ""))
+        out.append(b)
+    out.sort(key=lambda x: (-x["mails_sent"], x["portfolio"]))
+    return out
+
+
+@router.post("/users/import-csv")
+async def import_admin_users_csv(
+    file: UploadFile = File(...),
+    default_designation: Optional[str] = Form(None),
+    default_portfolio: Optional[str] = Form(None),
+    default_password: Optional[str] = Form(None),
+    create_missing: bool = Form(True),
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    raw_bytes = await file.read()
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1")
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        raise HTTPException(400, "CSV file appears empty or missing headers.")
+
+    def _pick(row: dict[str, Any], keys: list[str]) -> str:
+        lowered: dict[str, str] = {}
+        for k, v in row.items():
+            clean_k = re.sub(r"\s*[\[(]required[\])]\s*", "", str(k or ""), flags=re.IGNORECASE).strip().lower()
+            if clean_k:
+                lowered[clean_k] = str(v or "").strip()
+        for k in keys:
+            if k in lowered and lowered[k]:
+                return lowered[k]
+        return ""
+
+    updated = 0
+    created = 0
+    skipped = 0
+    errors: list[str] = []
+
+    fallback_desig = normalize_designation(default_designation) if default_designation else "associate_manager"
+    fallback_port = normalize_portfolios(default_portfolio) if default_portfolio else None
+
+    for idx, row in enumerate(reader, start=2):
+        email = _pick(row, ["email", "e-mail", "mail", "email address"]).lower()
+        if not email:
+            skipped += 1
+            continue
+
+        name = _pick(row, ["name", "full name", "complete name", "student name", "member name"])
+        raw_port = _pick(row, ["portfolio", "portfolios", "team", "department"])
+        raw_pos = _pick(row, ["position", "designation", "role", "hierarchy", "post"])
+
+        port = normalize_portfolios(raw_port) if raw_port else fallback_port
+        desig = normalize_designation(raw_pos, default=fallback_desig) if raw_pos else fallback_desig
+
+        existing = db.scalar(select(User).where(func.lower(User.email) == email))
+        if existing:
+            if name and (not existing.name or existing.name == existing.email):
+                existing.name = name
+            existing.designation = desig
+            if port is not None:
+                existing.portfolio = port
+            updated += 1
+        else:
+            if not create_missing:
+                skipped += 1
+                continue
+            if not is_allowed_portal_email(email):
+                errors.append(f"Row {idx} ({email}): disallowed email domain")
+                skipped += 1
+                continue
+            pw = (default_password or "").strip() or secrets.token_urlsafe(16)
+            h, s = hash_password(pw)
+            u_name = name or email.split("@")[0]
+            new_u = User(
+                email=email,
+                name=u_name,
+                hashed_password=h,
+                salt=s,
+                role=UserRole.user,
+                designation=desig,
+                portfolio=port,
+                is_active=True,
+                sender_name=u_name,
+                smtp_username=email,
+                created_at=datetime.utcnow(),
+            )
+            db.add(new_u)
+            created += 1
+
+    db.commit()
+    return {
+        "ok": True,
+        "updated": updated,
+        "created": created,
+        "skipped": skipped,
+        "errors": errors[:20],
+    }
+
+
 @router.post("/users")
 def create_admin_user(
     payload: AdminUserCreateRequest,
@@ -387,12 +598,16 @@ def create_admin_user(
     if raw_pw and len(raw_pw) < 4:
         raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
     h, s = hash_password(raw_pw or secrets.token_urlsafe(24))
+    desig = normalize_designation(payload.designation)
+    port = normalize_portfolios(payload.portfolio)
     user = User(
         email=clean_email,
         name=payload.name.strip(),
         hashed_password=h,
         salt=s,
         role=payload.role,
+        designation=desig,
+        portfolio=port,
         is_active=payload.is_active,
         sender_name=payload.sender_name.strip() if payload.sender_name else payload.name.strip(),
         smtp_username=clean_email,
@@ -407,6 +622,8 @@ def create_admin_user(
         "email": user.email,
         "name": user.name,
         "role": user.role.value if hasattr(user.role, "value") else str(user.role),
+        "designation": user.designation,
+        "portfolio": user.portfolio,
         "is_active": user.is_active,
     }
 
@@ -430,6 +647,10 @@ def update_admin_user(
         user.sender_name = payload.sender_name.strip() or None
     if payload.role is not None:
         user.role = payload.role
+    if payload.designation is not None:
+        user.designation = normalize_designation(payload.designation)
+    if payload.portfolio is not None:
+        user.portfolio = normalize_portfolios(payload.portfolio)
     if payload.is_active is not None:
         if user.id == admin.id and not payload.is_active:
             raise HTTPException(status_code=400, detail="You cannot deactivate your own account.")
@@ -555,6 +776,9 @@ def list_all_mail_merges(
     end_dt = _parse_iso_date(date_to, end_of_day=True)
 
     q = select(Campaign).outerjoin(User, Campaign.user_id == User.id).order_by(Campaign.created_at.desc())
+    cmr_ids = _confidential_cmr_am_ids(db, admin.id)
+    if cmr_ids:
+        q = q.where(or_(Campaign.user_id.is_(None), Campaign.user_id.notin_(cmr_ids)))
     if user_id is not None:
         q = q.where(Campaign.user_id == user_id)
     if status and status in {s.value for s in CampaignStatus}:
@@ -772,6 +996,11 @@ def get_admin_campaign_detail(
         raise HTTPException(status_code=404, detail="Campaign not found")
 
     owner = c.user
+    if owner and owner.id != admin.id and is_confidential_cmr_am(owner):
+        raise HTTPException(
+            status_code=403,
+            detail="Confidential: CMR Associate Manager mails cannot be inspected.",
+        )
     steps_sorted = sorted(c.steps or [], key=lambda st: st.order)
 
     # Preload events across this campaign grouped by send_id
@@ -1034,6 +1263,10 @@ def list_admin_sends(
         .outerjoin(User, Campaign.user_id == User.id)
     )
 
+    cmr_ids = _confidential_cmr_am_ids(db, admin.id)
+    if cmr_ids:
+        base_q = base_q.where(or_(Campaign.user_id.is_(None), Campaign.user_id.notin_(cmr_ids)))
+
     if user_id is not None:
         base_q = base_q.where(Campaign.user_id == user_id)
     if campaign_id is not None:
@@ -1211,6 +1444,11 @@ def get_admin_send_detail(
     enr = s.enrollment
     camp = enr.campaign if enr else None
     owner = camp.user if camp else None
+    if owner and owner.id != admin.id and is_confidential_cmr_am(owner):
+        raise HTTPException(
+            status_code=403,
+            detail="Confidential: CMR Associate Manager mails cannot be inspected.",
+        )
     ct = enr.contact if enr else None
     step = s.step
     tpl = step.template if step else None
@@ -1338,6 +1576,10 @@ def list_admin_activity_log(
         .outerjoin(Campaign, Enrollment.campaign_id == Campaign.id)
         .outerjoin(User, Campaign.user_id == User.id)
     )
+
+    cmr_ids = _confidential_cmr_am_ids(db, admin.id)
+    if cmr_ids:
+        base_q = base_q.where(or_(Campaign.user_id.is_(None), Campaign.user_id.notin_(cmr_ids)))
 
     if user_id is not None:
         base_q = base_q.where(Campaign.user_id == user_id)

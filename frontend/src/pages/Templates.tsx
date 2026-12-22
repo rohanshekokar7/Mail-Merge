@@ -14,15 +14,23 @@ import {
 import Modal from '../components/Modal';
 import Spinner from '../components/Spinner';
 import EmptyState from '../components/EmptyState';
+import { useAuth } from '../context/AuthContext';
 import type { MailMergeFollowUpStep, Template, TemplateFormat } from '../types';
 
 export const PORTFOLIO_CATEGORIES = [
   'CnA (Competitions & Associations)',
   'SnA (Startups & Alumni Relations)',
   'Events',
+  'CMR',
+  'SMM',
+  'Web',
+  'DnCD',
+  'FnL',
+  'PR',
 ] as const;
 
 export default function Templates() {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -147,6 +155,36 @@ export default function Templates() {
     () => (Array.isArray(activeTemplate?.follow_ups) ? activeTemplate!.follow_ups! : []),
     [activeTemplate],
   );
+
+  const userPortfolios = useMemo(
+    () =>
+      (user?.portfolio || '')
+        .split(/[,;/|]+/)
+        .map((p) => p.trim())
+        .filter(Boolean),
+    [user?.portfolio],
+  );
+
+  const canModifyActiveTemplate = Boolean(
+    activeTemplate &&
+      (user?.role === 'admin' ||
+        (user?.designation === 'senior_manager' &&
+          activeTemplate.category &&
+          userPortfolios.includes(activeTemplate.category))),
+  );
+  const allDynamicPortfolios = useMemo(() => {
+    const set = new Set<string>(PORTFOLIO_CATEGORIES);
+    for (const t of templates || []) {
+      if (t.category) set.add(t.category);
+    }
+    for (const p of userPortfolios) set.add(p);
+    return Array.from(set);
+  }, [templates, userPortfolios]);
+
+  const allowedPortfolios: string[] =
+    user?.role === 'admin' || (user?.designation === 'student_advisor' && userPortfolios.length === 0)
+      ? allDynamicPortfolios
+      : userPortfolios;
 
   useEffect(() => {
     setPreviewStep(0);
@@ -368,12 +406,14 @@ export default function Templates() {
                     >
                       Use Sequence in Mail Merge
                     </button>
-                    <button
-                      onClick={() => setEditOpen(true)}
-                      className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-                    >
-                      Edit
-                    </button>
+                    {canModifyActiveTemplate && (
+                      <button
+                        onClick={() => setEditOpen(true)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         const suggested = `${activeTemplate.name} (copy)`;
@@ -387,16 +427,18 @@ export default function Templates() {
                     >
                       Duplicate
                     </button>
-                    <button
-                      onClick={() => {
-                        if (window.confirm(`Delete template "${activeTemplate.name}"?`)) {
-                          del.mutate(activeTemplate.id);
-                        }
-                      }}
-                      className="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 cursor-pointer"
-                    >
-                      Delete
-                    </button>
+                    {canModifyActiveTemplate && (
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Delete template "${activeTemplate.name}"?`)) {
+                            del.mutate(activeTemplate.id);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    )}
                   </>
                 ) : null}
               </div>
@@ -482,6 +524,7 @@ export default function Templates() {
       <TemplateEditorModal
         open={addOpen}
         onClose={() => setAddOpen(false)}
+        allowedPortfolios={allowedPortfolios}
         onSaved={(t) => {
           invalidate();
           setSelectedId(t.id);
@@ -491,6 +534,7 @@ export default function Templates() {
         open={editOpen}
         onClose={() => setEditOpen(false)}
         template={activeTemplate}
+        allowedPortfolios={allowedPortfolios}
         onSaved={() => invalidate()}
       />
     </div>
@@ -502,11 +546,13 @@ function TemplateEditorModal({
   onClose,
   onSaved,
   template,
+  allowedPortfolios,
 }: {
   open: boolean;
   onClose: () => void;
   onSaved: (t: Template) => void;
   template?: Template | null;
+  allowedPortfolios: string[];
 }) {
   const isEdit = !!template;
   const [name, setName] = useState('');
@@ -533,7 +579,7 @@ function TemplateEditorModal({
       );
     } else {
       setName('');
-      setCategory(PORTFOLIO_CATEGORIES[0]);
+      setCategory(allowedPortfolios[0] || PORTFOLIO_CATEGORIES[0]);
       setSubject('');
       setFormat('html');
       setBody('');
@@ -541,7 +587,7 @@ function TemplateEditorModal({
     }
     setEditorStepTab(0);
     setError(null);
-  }, [open, template]);
+  }, [open, template, allowedPortfolios]);
 
   const mut = useMutation({
     mutationFn: async () => {
@@ -632,13 +678,16 @@ function TemplateEditorModal({
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:border-[#0b57d0]"
+              disabled={allowedPortfolios.length <= 1}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white disabled:bg-slate-100 disabled:text-slate-600 focus:outline-none focus:border-[#0b57d0]"
             >
-              {PORTFOLIO_CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
+              {(allowedPortfolios.length > 0 ? allowedPortfolios : [...PORTFOLIO_CATEGORIES]).map(
+                (cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ),
+              )}
             </select>
           </div>
         </div>

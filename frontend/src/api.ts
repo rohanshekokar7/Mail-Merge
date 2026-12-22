@@ -26,6 +26,7 @@ import type {
   LoginResponse,
   AdminStats,
   AdminUserItem,
+  PortfolioMailStats,
   AdminMailMergeAuditItem,
   AdminCampaignDetailResponse,
   AdminSendsResponse,
@@ -522,6 +523,8 @@ export const getAdminStats = () =>
 
 export const listAdminUsers = (params?: {
   role?: string;
+  designation?: string;
+  portfolio?: string;
   is_active?: boolean;
   auth_mode?: string;
   search?: string;
@@ -530,11 +533,29 @@ export const listAdminUsers = (params?: {
     .get<AdminUserItem[]>('/api/admin/users', { params })
     .then((r) => r.data);
 
+export const getPortfolioStats = () =>
+  http.get<PortfolioMailStats[]>('/api/admin/portfolios/stats').then((r) => r.data);
+
+export const importAdminUsersCsv = (formData: FormData) =>
+  http
+    .post<{
+      ok: boolean;
+      updated: number;
+      created: number;
+      skipped: number;
+      errors: string[];
+    }>('/api/admin/users/import-csv', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    .then((r) => r.data);
+
 export const createAdminUser = (body: {
   email: string;
   name: string;
   password?: string;
   role: 'admin' | 'user';
+  designation?: string;
+  portfolio?: string | null;
   is_active?: boolean;
   sender_name?: string;
 }) => http.post<User>('/api/admin/users', body).then((r) => r.data);
@@ -544,6 +565,8 @@ export const updateAdminUser = (
   body: {
     name?: string;
     role?: 'admin' | 'user';
+    designation?: string;
+    portfolio?: string | null;
     is_active?: boolean;
     reset_password?: string;
     sender_name?: string;

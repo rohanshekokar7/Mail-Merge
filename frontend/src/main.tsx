@@ -56,11 +56,11 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/settings" element={<Settings />} />
 
-              {/* Admin Portal (Admin Only) */}
+              {/* Admin Portal (Admin & Senior Managers for their AMs) */}
               <Route
                 path="/admin"
                 element={
-                  <ProtectedRoute adminOnly>
+                  <ProtectedRoute adminOnly allowSeniorManager>
                     <Admin />
                   </ProtectedRoute>
                 }

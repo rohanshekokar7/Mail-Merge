@@ -7,6 +7,8 @@ import {
   getAdminSendDetail,
   getAdminStats,
   getAnalytics,
+  getPortfolioStats,
+  importAdminUsersCsv,
   listAdminActivity,
   listAdminSends,
   listAdminUsers,
@@ -16,6 +18,7 @@ import {
 } from '../api';
 import Modal from '../components/Modal';
 import Spinner from '../components/Spinner';
+import { useAuth } from '../context/AuthContext';
 import type {
   AdminMailMergeAuditItem,
   AdminUserItem,
@@ -23,6 +26,41 @@ import type {
   Stage,
 } from '../types';
 import { STAGES } from '../types';
+
+const DESIGNATION_LABELS: Record<string, string> = {
+  student_advisor: 'Student Advisor',
+  student_coordinator: 'Student Coordinator',
+  senior_manager: 'Senior Manager',
+  associate_manager: 'Associate Manager',
+};
+
+const PORTFOLIO_OPTIONS = [
+  'CnA (Competitions & Associations)',
+  'SnA (Startups & Alumni Relations)',
+  'Events',
+  'CMR',
+  'SMM',
+  'Web',
+  'DnCD',
+  'FnL',
+  'PR',
+];
+
+function parsePortfoliosList(raw?: string | null): string[] {
+  if (!raw || !raw.trim()) return [];
+  return raw
+    .split(/[,;/|]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+function togglePortfolioInList(raw: string, port: string): string {
+  const list = parsePortfoliosList(raw);
+  if (list.includes(port)) {
+    return list.filter((p) => p !== port).join(', ');
+  }
+  return [...list, port].join(', ');
+}
 
 type AdminTab = 'users' | 'campaigns' | 'sends' | 'activity' | 'analytics';
 
@@ -57,8 +95,10 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
 }
 
 export default function Admin() {
+  const { user: currentUser } = useAuth();
+  const isMainAdmin = currentUser?.role === 'admin';
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<AdminTab>('sends');
+  const [activeTab, setActiveTab] = useState<AdminTab>(isMainAdmin ? 'sends' : 'users');
 
   // Global cross-tab multi-dimensional filters
   const [selectedUserId, setSelectedUserId] = useState<number | ''>('');
@@ -70,8 +110,11 @@ export default function Admin() {
 
   // Tab-specific granular filters
   const [userRoleFilter, setUserRoleFilter] = useState<string>('');
+  const [userPortfolioFilter, setUserPortfolioFilter] = useState<string>('');
+  const [userDesignationFilter, setUserDesignationFilter] = useState<string>('');
   const [userStatusFilter, setUserStatusFilter] = useState<string>('');
   const [userAuthFilter, setUserAuthFilter] = useState<string>('');
+  const [selectedPortfolioDrilldown, setSelectedPortfolioDrilldown] = useState<string | null>(null);
 
   const [campaignStatusFilter, setCampaignStatusFilter] = useState<string>('');
   const [campaignEngagementFilter, setCampaignEngagementFilter] = useState<string>('');
@@ -102,8 +145,31 @@ export default function Admin() {
   const [newName, setNewName] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<'user' | 'admin'>('user');
+  const [newDesignation, setNewDesignation] = useState<string>('associate_manager');
+  const [newPortfolio, setNewPortfolio] = useState<string>(PORTFOLIO_OPTIONS[0]);
   const [newSenderName, setNewSenderName] = useState('');
+  const [customPortInput, setCustomPortInput] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
+
+  // Edit User Hierarchy/Portfolio Modal
+  const [editOrgUser, setEditOrgUser] = useState<AdminUserItem | null>(null);
+  const [editOrgDesignation, setEditOrgDesignation] = useState<string>('associate_manager');
+  const [editOrgPortfolio, setEditOrgPortfolio] = useState<string>('');
+
+  // Bulk CSV Import Users Modal
+  const [showCsvModal, setShowCsvModal] = useState(false);
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvDefaultDesig, setCsvDefaultDesig] = useState<string>('associate_manager');
+  const [csvDefaultPortfolio, setCsvDefaultPortfolio] = useState<string>('');
+  const [csvDefaultPassword, setCsvDefaultPassword] = useState<string>('');
+  const [csvCreateMissing, setCsvCreateMissing] = useState<boolean>(true);
+  const [csvResult, setCsvResult] = useState<{
+    updated: number;
+    created: number;
+    skipped: number;
+    errors: string[];
+  } | null>(null);
+  const [csvError, setCsvError] = useState<string | null>(null);
 
   const [resetUser, setResetUser] = useState<AdminUserItem | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
@@ -207,7 +273,13 @@ export default function Admin() {
   const { data: stats, isLoading: statsLoading } = useQuery({
     queryKey: ['admin-stats'],
     queryFn: getAdminStats,
+    enabled: isMainAdmin,
     refetchInterval: 20_000,
+  });
+
+  const { data: portfolioStats = [], isLoading: portfolioStatsLoading } = useQuery({
+    queryKey: ['admin-portfolio-stats'],
+    queryFn: getPortfolioStats,
   });
 
   // Always load full directory for member dropdown + filtered directory for Users tab
@@ -220,6 +292,8 @@ export default function Admin() {
     queryKey: [
       'admin-users',
       userRoleFilter,
+      userDesignationFilter,
+      userPortfolioFilter,
       userStatusFilter,
       userAuthFilter,
       debouncedSearch,
@@ -228,6 +302,8 @@ export default function Admin() {
     queryFn: () =>
       listAdminUsers({
         role: userRoleFilter || undefined,
+        designation: userDesignationFilter || undefined,
+        portfolio: userPortfolioFilter || undefined,
         is_active:
           userStatusFilter === 'active'
             ? true
@@ -244,9 +320,27 @@ export default function Admin() {
     return filteredUsers.filter((u) => u.id === Number(selectedUserId));
   }, [filteredUsers, selectedUserId]);
 
+  const allPortfolioChoices = useMemo(() => {
+    const set = new Set<string>(PORTFOLIO_OPTIONS);
+    for (const u of allUsersDirectory) {
+      for (const p of parsePortfoliosList(u.portfolio)) {
+        set.add(p);
+      }
+    }
+    for (const ps of portfolioStats) {
+      if (ps.portfolio && ps.portfolio !== 'Unassigned') {
+        set.add(ps.portfolio);
+      }
+    }
+    for (const p of parsePortfoliosList(newPortfolio)) set.add(p);
+    for (const p of parsePortfoliosList(editOrgPortfolio)) set.add(p);
+    return Array.from(set);
+  }, [allUsersDirectory, portfolioStats, newPortfolio, editOrgPortfolio]);
+
   const { data: allCampaignsDirectory = [] } = useQuery<AdminMailMergeAuditItem[]>({
     queryKey: ['admin-merges-directory'],
     queryFn: () => listAllMailMerges(300),
+    enabled: isMainAdmin,
   });
 
   const { data: merges = [], isLoading: mergesLoading } = useQuery<AdminMailMergeAuditItem[]>({
@@ -269,6 +363,7 @@ export default function Admin() {
         search: debouncedSearch || undefined,
         limit: 250,
       }),
+    enabled: isMainAdmin,
   });
 
   const displayedMerges = useMemo(() => {
@@ -304,6 +399,7 @@ export default function Admin() {
         page: sendsPage,
         limit: 50,
       }),
+    enabled: isMainAdmin,
   });
 
   const { data: activityData, isLoading: activityLoading } = useQuery({
@@ -330,6 +426,7 @@ export default function Admin() {
         page: activityPage,
         limit: 60,
       }),
+    enabled: isMainAdmin,
   });
 
   const { data: analyticsData, isLoading: analyticsLoading } = useQuery({
@@ -355,7 +452,7 @@ export default function Admin() {
         stage: (sendStageFilter as Stage) || '',
         search: debouncedSearch || undefined,
       }),
-    enabled: activeTab === 'analytics',
+    enabled: isMainAdmin && activeTab === 'analytics',
   });
 
   const { data: inspectedSend, isLoading: inspectSendLoading } = useQuery({
@@ -451,6 +548,21 @@ export default function Admin() {
     });
   };
 
+  const csvImportMutation = useMutation({
+    mutationFn: importAdminUsersCsv,
+    onSuccess: (res) => {
+      setCsvResult(res);
+      setCsvError(null);
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-users-directory'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-portfolio-stats'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+    },
+    onError: (err: any) => {
+      setCsvError(err?.response?.data?.detail || 'Failed to import CSV.');
+    },
+  });
+
   const handleCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
     setModalError(null);
@@ -459,8 +571,46 @@ export default function Admin() {
       name: newName.trim(),
       password: newPassword.trim() || undefined,
       role: newRole,
+      designation: newDesignation,
+      portfolio: newPortfolio || null,
       sender_name: newSenderName.trim() || undefined,
     });
+  };
+
+  const handleSaveOrgUser = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editOrgUser) return;
+    updateMutation.mutate(
+      {
+        userId: editOrgUser.id,
+        data: {
+          designation: editOrgDesignation,
+          portfolio: editOrgPortfolio || null,
+        },
+      },
+      {
+        onSuccess: () => {
+          setEditOrgUser(null);
+          queryClient.invalidateQueries({ queryKey: ['admin-portfolio-stats'] });
+        },
+      },
+    );
+  };
+
+  const handleCsvImportSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!csvFile) {
+      setCsvError('Please choose a CSV file first.');
+      return;
+    }
+    setCsvError(null);
+    const fd = new FormData();
+    fd.append('file', csvFile);
+    if (csvDefaultDesig) fd.append('default_designation', csvDefaultDesig);
+    if (csvDefaultPortfolio) fd.append('default_portfolio', csvDefaultPortfolio);
+    if (csvDefaultPassword.trim()) fd.append('default_password', csvDefaultPassword.trim());
+    fd.append('create_missing', csvCreateMissing ? 'true' : 'false');
+    csvImportMutation.mutate(fd);
   };
 
   const handleResetPassword = (e: React.FormEvent) => {
@@ -660,7 +810,7 @@ export default function Admin() {
     : 1;
 
   return (
-    <div className="w-full flex-1 min-h-full flex flex-col gap-2.5 pb-0 animate-enter">
+    <div className="w-full flex flex-col gap-2.5 pb-6 animate-enter">
       {/* Header Bar */}
       <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-2.5 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 shrink-0">
         <div>
@@ -685,16 +835,31 @@ export default function Admin() {
           >
             Export Filtered CSV
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowCreateModal(true);
-              setModalError(null);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs transition-colors cursor-pointer"
-          >
-            <span>+ Provision Cell Member</span>
-          </button>
+          {isMainAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCsvModal(true);
+                  setCsvError(null);
+                  setCsvResult(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0b57d0] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+              >
+                <span>Import Users CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateModal(true);
+                  setModalError(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs transition-colors cursor-pointer"
+              >
+                <span>+ Provision Cell Member</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -855,15 +1020,43 @@ export default function Admin() {
           <div className="flex flex-wrap items-center gap-1.5">
             {activeTab === 'users' && (
               <>
-                <select
-                  value={userRoleFilter}
-                  onChange={(e) => setUserRoleFilter(e.target.value)}
-                  className="px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg"
-                >
-                  <option value="">All Roles</option>
-                  <option value="admin">Admins</option>
-                  <option value="user">Members</option>
-                </select>
+                {isMainAdmin && (
+                  <>
+                    <select
+                      value={userPortfolioFilter}
+                      onChange={(e) => setUserPortfolioFilter(e.target.value)}
+                      className="px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    >
+                      <option value="">All Portfolios</option>
+                      {allPortfolioChoices.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                      <option value="__unassigned__">Unassigned</option>
+                    </select>
+                    <select
+                      value={userDesignationFilter}
+                      onChange={(e) => setUserDesignationFilter(e.target.value)}
+                      className="px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    >
+                      <option value="">All Positions</option>
+                      <option value="student_advisor">Student Advisor</option>
+                      <option value="student_coordinator">Student Coordinator</option>
+                      <option value="senior_manager">Senior Manager</option>
+                      <option value="associate_manager">Associate Manager</option>
+                    </select>
+                    <select
+                      value={userRoleFilter}
+                      onChange={(e) => setUserRoleFilter(e.target.value)}
+                      className="px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    >
+                      <option value="">All Roles</option>
+                      <option value="admin">Admins</option>
+                      <option value="user">Members</option>
+                    </select>
+                  </>
+                )}
                 <select
                   value={userStatusFilter}
                   onChange={(e) => setUserStatusFilter(e.target.value)}
@@ -1077,37 +1270,45 @@ export default function Admin() {
       </div>
 
       {/* Main Tabbed Audit Surface */}
-      <div className="surface-card bg-white border border-slate-200/90 rounded-xl shadow-xs overflow-hidden flex-1 min-h-[380px] flex flex-col">
-        {/* 5 Primary Audit Tabs */}
+      <div className="surface-card bg-white border border-slate-200/90 rounded-xl shadow-xs flex flex-col">
+        {/* Primary Audit Tabs */}
         <div className="flex items-center border-b border-slate-200 px-3 sm:px-4 pt-2.5 gap-4 sm:gap-6 overflow-x-auto shrink-0">
           {(
-            [
-              {
-                id: 'sends',
-                label: 'Sent & Queued Mails',
-                count: sendsData?.total ?? stats?.deliveries.total ?? 0,
-              },
-              {
-                id: 'activity',
-                label: 'Detailed Activity Log',
-                count: activityData?.total ?? stats?.deliveries.total_events ?? 0,
-              },
-              {
-                id: 'campaigns',
-                label: 'All Campaigns & Details',
-                count: displayedMerges.length,
-              },
-              {
-                id: 'analytics',
-                label: 'Team & Member Analytics',
-                count: allUsersDirectory.length,
-              },
-              {
-                id: 'users',
-                label: 'Members & Provisioning',
-                count: displayedUsers.length,
-              },
-            ] as const
+            isMainAdmin
+              ? ([
+                  {
+                    id: 'sends',
+                    label: 'Sent & Queued Mails',
+                    count: sendsData?.total ?? stats?.deliveries.total ?? 0,
+                  },
+                  {
+                    id: 'activity',
+                    label: 'Detailed Activity Log',
+                    count: activityData?.total ?? stats?.deliveries.total_events ?? 0,
+                  },
+                  {
+                    id: 'campaigns',
+                    label: 'All Campaigns & Details',
+                    count: displayedMerges.length,
+                  },
+                  {
+                    id: 'analytics',
+                    label: 'Team & Member Analytics',
+                    count: allUsersDirectory.length,
+                  },
+                  {
+                    id: 'users',
+                    label: 'Members & Provisioning',
+                    count: displayedUsers.length,
+                  },
+                ] as const)
+              : ([
+                  {
+                    id: 'users',
+                    label: 'Portfolio Associate Managers',
+                    count: displayedUsers.length,
+                  },
+                ] as const)
           ).map((t) => {
             const active = activeTab === t.id;
             return (
@@ -1817,47 +2018,225 @@ export default function Admin() {
             TAB 5: MEMBERS, AUTH STATUS, QUOTAS & PROVISIONING
         ================================================================== */}
         {activeTab === 'users' && (
-          <div className="p-3 sm:p-4 flex-1 min-h-0 flex flex-col">
-            <div className="flex-1 min-h-0 overflow-auto border border-slate-200 rounded-lg">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider font-semibold text-[11px]">
+          <div className="p-3 sm:p-4 flex-1 min-h-0 flex flex-col gap-3">
+            {/* Portfolio Mail Summary Cards (click a portfolio to drill down into per-person mail counts) */}
+            {!portfolioStatsLoading && portfolioStats.length > 0 && (
+              <div className="shrink-0 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Mails Sent by Portfolio (Click a portfolio for member breakdown)
+                  </span>
+                  {selectedPortfolioDrilldown && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPortfolioDrilldown(null);
+                        setUserPortfolioFilter('');
+                      }}
+                      className="text-[11px] font-semibold text-[#0b57d0] hover:underline cursor-pointer"
+                    >
+                      Clear Portfolio Selection
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  {portfolioStats.map((ps) => {
+                    const isSelected = selectedPortfolioDrilldown === ps.portfolio;
+                    return (
+                      <button
+                        key={ps.portfolio}
+                        type="button"
+                        onClick={() => {
+                          if (isSelected) {
+                            setSelectedPortfolioDrilldown(null);
+                            if (isMainAdmin) setUserPortfolioFilter('');
+                          } else {
+                            setSelectedPortfolioDrilldown(ps.portfolio);
+                            if (isMainAdmin) {
+                              setUserPortfolioFilter(
+                                ps.portfolio === 'Unassigned' ? '__unassigned__' : ps.portfolio,
+                              );
+                            }
+                          }
+                        }}
+                        className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-blue-50/70 border-[#0b57d0] ring-1 ring-[#0b57d0]/30'
+                            : 'bg-slate-50/70 border-slate-200 hover:border-slate-300 hover:bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {ps.portfolio}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 shrink-0">
+                            {ps.users_count} {ps.users_count === 1 ? 'member' : 'members'}
+                          </span>
+                        </div>
+                        <div className="mt-2 flex items-baseline gap-2">
+                          <span className="text-xl font-bold text-[#0b57d0] tabular-nums">
+                            {ps.mails_sent}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            mails sent ({ps.sent_today} today)
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-3 text-[11px] text-slate-600 tabular-nums">
+                          <span>Opened: {ps.mails_opened} ({ps.open_rate}%)</span>
+                          <span>Replied: {ps.mails_replied} ({ps.reply_rate}%)</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Drill-down per-person table when a portfolio is clicked */}
+                {selectedPortfolioDrilldown && (
+                  <div className="border border-blue-200 bg-blue-50/30 rounded-xl p-3">
+                    {(() => {
+                      const activePort = portfolioStats.find(
+                        (p) => p.portfolio === selectedPortfolioDrilldown,
+                      );
+                      if (!activePort) return null;
+                      return (
+                        <>
+                          <div className="flex items-center justify-between mb-2">
+                            <div className="text-xs font-bold text-slate-900">
+                              {activePort.portfolio} — Member Mail Details ({activePort.members.length})
+                            </div>
+                            <span className="text-[11px] text-slate-500">
+                              Total Sent: <strong>{activePort.mails_sent}</strong> · Opened:{' '}
+                              <strong>{activePort.mails_opened}</strong> · Replied:{' '}
+                              <strong>{activePort.mails_replied}</strong>
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
+                                <tr>
+                                  <th className="py-2 px-3">Member</th>
+                                  <th className="py-2 px-3">Position</th>
+                                  <th className="py-2 px-3 text-center">Mails Sent</th>
+                                  <th className="py-2 px-3 text-center">Today / Cap</th>
+                                  <th className="py-2 px-3 text-center">Opened (Rate)</th>
+                                  <th className="py-2 px-3 text-center">Replied (Rate)</th>
+                                  <th className="py-2 px-3 text-center">Pending / Failed</th>
+                                  <th className="py-2 px-3">Last Login</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {activePort.members.map((m) => (
+                                  <tr key={m.id} className="hover:bg-slate-50">
+                                    <td className="py-2 px-3">
+                                      <div className="font-semibold text-slate-900">{m.name}</div>
+                                      <div className="text-[10px] font-mono text-slate-500">{m.email}</div>
+                                    </td>
+                                    <td className="py-2 px-3">
+                                      <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                                        {DESIGNATION_LABELS[m.designation || 'associate_manager'] ||
+                                          m.designation ||
+                                          'Associate Manager'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-3 text-center font-bold text-[#0b57d0] tabular-nums">
+                                      {m.mails_sent ?? 0}
+                                    </td>
+                                    <td className="py-2 px-3 text-center tabular-nums text-slate-700">
+                                      {m.sent_today ?? 0} / {m.daily_limit ?? 20}
+                                    </td>
+                                    <td className="py-2 px-3 text-center tabular-nums text-emerald-700">
+                                      {m.mails_opened ?? 0} ({m.open_rate ?? 0}%)
+                                    </td>
+                                    <td className="py-2 px-3 text-center tabular-nums text-amber-700">
+                                      {m.mails_replied ?? 0} ({m.reply_rate ?? 0}%)
+                                    </td>
+                                    <td className="py-2 px-3 text-center tabular-nums text-slate-500">
+                                      {m.mails_pending ?? 0} / {m.mails_failed ?? 0}
+                                    </td>
+                                    <td className="py-2 px-3 text-[11px] text-slate-500 whitespace-nowrap">
+                                      {formatDateTime(m.last_login_at || m.created_at)}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="overflow-x-hidden border border-slate-200 rounded-lg">
+              <table className="w-full table-fixed text-left text-xs">
+                <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider font-semibold text-[10px]">
                   <tr>
-                    <th className="py-2.5 px-3">Member &amp; Display Name</th>
-                    <th className="py-2.5 px-3">Authorized Cell Email</th>
-                    <th className="py-2.5 px-3">Role / Auth</th>
-                    <th className="py-2.5 px-3 text-center">Today / Daily Cap</th>
-                    <th className="py-2.5 px-3 text-center">Campaigns</th>
-                    <th className="py-2.5 px-3 text-center">Total Sent</th>
-                    <th className="py-2.5 px-3 text-center">Seen / Replied</th>
-                    <th className="py-2.5 px-3">Last Login</th>
-                    <th className="py-2.5 px-3 text-right">Audit &amp; Governance</th>
+                    <th className="py-2 px-2.5 w-[22%]">Member &amp; Email</th>
+                    <th className="py-2 px-2 w-[16%]">Portfolio &amp; Position</th>
+                    <th className="py-2 px-2 w-[11%]">Role / Auth</th>
+                    <th className="py-2 px-2 w-[11%] text-center">Today / Cap</th>
+                    <th className="py-2 px-2 w-[13%] text-center">Mails &amp; Replies</th>
+                    <th className="py-2 px-2 w-[9%]">Last Login</th>
+                    <th className="py-2 px-2.5 w-[18%] text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {usersLoading ? (
                     <tr>
-                      <td colSpan={9} className="py-10 text-center text-slate-400">
+                      <td colSpan={7} className="py-10 text-center text-slate-400">
                         Loading member directory...
                       </td>
                     </tr>
                   ) : displayedUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-10 text-center text-slate-400">
+                      <td colSpan={7} className="py-10 text-center text-slate-400">
                         No members match the active filters.
                       </td>
                     </tr>
                   ) : (
                     displayedUsers.map((u) => (
                       <tr key={u.id} className="hover:bg-slate-50/70">
-                        <td className="py-2.5 px-3">
-                          <div className="font-semibold text-slate-900">{u.name}</div>
-                          {u.sender_name && (
-                            <div className="text-[11px] text-slate-400">
+                        <td className="py-2 px-2.5 align-top">
+                          <div className="font-semibold text-slate-900 truncate" title={u.name}>
+                            {u.name}
+                          </div>
+                          <div
+                            className="font-mono text-[11px] text-slate-600 truncate"
+                            title={u.email}
+                          >
+                            {u.email}
+                          </div>
+                          {u.sender_name && u.sender_name !== u.name && (
+                            <div className="text-[10px] text-slate-400 truncate">
                               Sender: &ldquo;{u.sender_name}&rdquo;
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 font-mono text-slate-700">{u.email}</td>
+                        <td className="py-2 px-2 align-top">
+                          <div className="flex flex-col gap-1 items-start">
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                              {DESIGNATION_LABELS[u.designation || 'associate_manager'] ||
+                                u.designation ||
+                                'Associate Manager'}
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {parsePortfoliosList(u.portfolio).length > 0 ? (
+                                parsePortfoliosList(u.portfolio).map((port) => (
+                                  <span
+                                    key={port}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-medium"
+                                  >
+                                    {port}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="text-[11px] text-slate-400">Unassigned</span>
+                              )}
+                            </div>
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span
@@ -1938,40 +2317,56 @@ export default function Admin() {
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 text-center font-semibold text-slate-800">
-                          {u.campaigns_count}
+                        <td className="py-2 px-2 text-center tabular-nums align-top">
+                          <div>
+                            <span className="font-bold text-[#0b57d0]">{u.mails_sent ?? 0}</span>{' '}
+                            <span className="text-[10px] text-slate-500">sent</span>
+                            <span className="text-slate-300 mx-1">·</span>
+                            <span className="text-[11px] font-medium text-slate-700">
+                              {u.campaigns_count}
+                            </span>{' '}
+                            <span className="text-[10px] text-slate-400">camp</span>
+                          </div>
+                          <div className="text-[10px] mt-0.5">
+                            <span className="text-emerald-700 font-semibold">
+                              {u.mails_opened ?? 0} seen
+                            </span>
+                            <span className="text-slate-300 mx-1">/</span>
+                            <span className="text-amber-700 font-semibold">
+                              {u.mails_replied ?? 0} rep
+                            </span>
+                          </div>
                         </td>
-                        <td className="py-2.5 px-3 text-center tabular-nums">
-                          <span className="font-bold text-[#0b57d0]">{u.mails_sent ?? 0}</span>
-                          {((u.mails_pending ?? 0) > 0 || (u.mails_failed ?? 0) > 0) && (
-                            <div className="text-[10px] text-slate-400">
-                              {u.mails_pending ?? 0}q / {u.mails_failed ?? 0}f
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-center whitespace-nowrap tabular-nums">
-                          <span className="text-emerald-700 font-semibold">
-                            {u.mails_opened ?? 0}
-                          </span>
-                          <span className="text-slate-300 mx-1">/</span>
-                          <span className="text-amber-700 font-semibold">
-                            {u.mails_replied ?? 0}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-[11px] text-slate-500 whitespace-nowrap">
+                        <td className="py-2 px-2 text-[11px] text-slate-500 align-top">
                           {formatDateTime(u.last_login_at || u.created_at)}
                         </td>
-                        <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedUserId(u.id);
-                              setActiveTab('sends');
-                            }}
-                            className="px-2 py-0.5 text-[11px] font-semibold text-[#0b57d0] bg-blue-50 hover:bg-blue-100 rounded cursor-pointer"
-                          >
-                            Inspect Mails
-                          </button>
+                        <td className="py-2 px-2.5 text-right align-top">
+                          <div className="flex flex-wrap justify-end gap-1">
+                          {isMainAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditOrgUser(u);
+                                  setEditOrgDesignation(u.designation || 'associate_manager');
+                                  setEditOrgPortfolio(u.portfolio || '');
+                                }}
+                                className="px-2 py-0.5 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded cursor-pointer"
+                              >
+                                Portfolio
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedUserId(u.id);
+                                  setActiveTab('sends');
+                                }}
+                                className="px-2 py-0.5 text-[11px] font-semibold text-[#0b57d0] bg-blue-50 hover:bg-blue-100 rounded cursor-pointer"
+                              >
+                                Inspect Mails
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -2033,6 +2428,7 @@ export default function Admin() {
                               Delete
                             </button>
                           )}
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -2584,6 +2980,72 @@ export default function Admin() {
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Position / Hierarchy
+              </label>
+              <select
+                value={newDesignation}
+                onChange={(e) => setNewDesignation(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#0b57d0]"
+              >
+                <option value="associate_manager">Associate Manager</option>
+                <option value="senior_manager">Senior Manager</option>
+                <option value="student_coordinator">Student Coordinator</option>
+                <option value="student_advisor">Student Advisor</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Portfolios (Select one or more)
+              </label>
+              <div className="space-y-1.5 p-2.5 border border-slate-300 rounded-lg bg-slate-50/50 max-h-48 overflow-y-auto">
+                {allPortfolioChoices.map((p) => {
+                  const checked = parsePortfoliosList(newPortfolio).includes(p);
+                  return (
+                    <label key={p} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => setNewPortfolio((prev) => togglePortfolioInList(prev, p))}
+                        className="rounded border-slate-300"
+                      />
+                      <span>{p}</span>
+                    </label>
+                  );
+                })}
+                <div className="flex items-center gap-1.5 pt-1">
+                  <input
+                    type="text"
+                    placeholder="Add other portfolio..."
+                    value={customPortInput}
+                    onChange={(e) => setCustomPortInput(e.target.value)}
+                    className="flex-1 px-2 py-1 text-xs border border-slate-300 rounded bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const v = customPortInput.trim();
+                      if (!v) return;
+                      setNewPortfolio((prev) =>
+                        parsePortfoliosList(prev).includes(v) ? prev : togglePortfolioInList(prev, v),
+                      );
+                      setCustomPortInput('');
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold bg-slate-200 hover:bg-slate-300 rounded cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
+                <div className="text-[10px] text-slate-400 pt-0.5">
+                  Leave all unchecked for Admins / Student Advisors overseeing all portfolios.
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               Sender Display Name (Optional)
@@ -2611,6 +3073,221 @@ export default function Admin() {
               className="px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50 cursor-pointer"
             >
               {createMutation.isPending ? 'Provisioning...' : 'Create Account'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* =====================================================================
+          MODAL 3B: EDIT POSITION & PORTFOLIO
+      ====================================================================== */}
+      <Modal
+        open={editOrgUser !== null}
+        onClose={() => setEditOrgUser(null)}
+        title={editOrgUser ? `Update Portfolio & Position — ${editOrgUser.name}` : 'Update Portfolio'}
+      >
+        {editOrgUser && (
+          <form onSubmit={handleSaveOrgUser} className="space-y-3">
+            <div className="text-xs text-slate-500 font-mono">{editOrgUser.email}</div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Position / Hierarchy
+              </label>
+              <select
+                value={editOrgDesignation}
+                onChange={(e) => setEditOrgDesignation(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#0b57d0]"
+              >
+                <option value="associate_manager">Associate Manager</option>
+                <option value="senior_manager">Senior Manager</option>
+                <option value="student_coordinator">Student Coordinator</option>
+                <option value="student_advisor">Student Advisor</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Portfolios (Select one or more)
+              </label>
+              <div className="space-y-1.5 p-2.5 border border-slate-300 rounded-lg bg-slate-50/50 max-h-48 overflow-y-auto">
+                {allPortfolioChoices.map((p) => {
+                  const checked = parsePortfoliosList(editOrgPortfolio).includes(p);
+                  return (
+                    <label key={p} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setEditOrgPortfolio((prev) => togglePortfolioInList(prev, p))
+                        }
+                        className="rounded border-slate-300"
+                      />
+                      <span>{p}</span>
+                    </label>
+                  );
+                })}
+                <div className="flex items-center gap-1.5 pt-1">
+                  <input
+                    type="text"
+                    placeholder="Add other portfolio..."
+                    value={customPortInput}
+                    onChange={(e) => setCustomPortInput(e.target.value)}
+                    className="flex-1 px-2 py-1 text-xs border border-slate-300 rounded bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const v = customPortInput.trim();
+                      if (!v) return;
+                      setEditOrgPortfolio((prev) =>
+                        parsePortfoliosList(prev).includes(v) ? prev : togglePortfolioInList(prev, v),
+                      );
+                      setCustomPortInput('');
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold bg-slate-200 hover:bg-slate-300 rounded cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
+                <div className="text-[10px] text-slate-400 pt-0.5">
+                  Leave all unchecked for All / Unassigned.
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditOrgUser(null)}
+                className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updateMutation.isPending}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50 cursor-pointer"
+              >
+                {updateMutation.isPending ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* =====================================================================
+          MODAL 3C: BULK IMPORT / UPDATE USERS FROM CSV
+      ====================================================================== */}
+      <Modal
+        open={showCsvModal}
+        onClose={() => setShowCsvModal(false)}
+        title="Bulk Import / Update Members from CSV"
+      >
+        <form onSubmit={handleCsvImportSubmit} className="space-y-3">
+          {csvError && (
+            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+              {csvError}
+            </div>
+          )}
+          {csvResult && (
+            <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 space-y-1">
+              <div className="font-semibold">
+                Import complete: {csvResult.updated} updated, {csvResult.created} created,{' '}
+                {csvResult.skipped} skipped.
+              </div>
+              {csvResult.errors.length > 0 && (
+                <div className="text-[11px] text-rose-700">{csvResult.errors.join(' | ')}</div>
+              )}
+            </div>
+          )}
+
+          <p className="text-xs text-slate-600">
+            Upload a CSV with columns like <code>name</code>, <code>email</code>,{' '}
+            <code>portfolios</code> (or <code>portfolio</code>), and <code>position</code>. Existing
+            users matched by email will have their portfolio &amp; position updated automatically.
+          </p>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">CSV File *</label>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
+              className="w-full text-xs text-slate-700 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-slate-300 file:text-xs file:font-semibold file:bg-slate-50 hover:file:bg-slate-100"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Fallback Position (if missing in CSV)
+              </label>
+              <select
+                value={csvDefaultDesig}
+                onChange={(e) => setCsvDefaultDesig(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#0b57d0]"
+              >
+                <option value="associate_manager">Associate Manager</option>
+                <option value="senior_manager">Senior Manager</option>
+                <option value="student_coordinator">Student Coordinator</option>
+                <option value="student_advisor">Student Advisor</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Fallback Portfolio (if missing in CSV)
+              </label>
+              <select
+                value={csvDefaultPortfolio}
+                onChange={(e) => setCsvDefaultPortfolio(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#0b57d0]"
+              >
+                <option value="">Use CSV column</option>
+                {allPortfolioChoices.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Default Password for New Users (Optional)
+              </label>
+              <input
+                type="password"
+                placeholder="Blank = random / OAuth only"
+                value={csvDefaultPassword}
+                onChange={(e) => setCsvDefaultPassword(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0b57d0]"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700 mt-4 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={csvCreateMissing}
+                onChange={(e) => setCsvCreateMissing(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>Create accounts for emails not yet in portal</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowCsvModal(false)}
+              className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+            >
+              Close
+            </button>
+            <button
+              type="submit"
+              disabled={csvImportMutation.isPending}
+              className="px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50 cursor-pointer"
+            >
+              {csvImportMutation.isPending ? 'Importing...' : 'Upload & Sync CSV'}
             </button>
           </div>
         </form>

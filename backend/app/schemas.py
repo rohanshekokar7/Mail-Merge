@@ -80,6 +80,7 @@ class TemplateOut(ORMBase):
     format: str = "html"
     category: str = "Events"
     follow_ups: Optional[list[dict[str, Any]]] = []
+    created_by_user_id: Optional[int] = None
 
 
 # Campaign

@@ -4,9 +4,14 @@ import { useAuth } from '../context/AuthContext';
 interface ProtectedRouteProps {
   children: JSX.Element;
   adminOnly?: boolean;
+  allowSeniorManager?: boolean;
 }
 
-export default function ProtectedRoute({ children, adminOnly = false }: ProtectedRouteProps) {
+export default function ProtectedRoute({
+  children,
+  adminOnly = false,
+  allowSeniorManager = false,
+}: ProtectedRouteProps) {
   const { user, isLoading } = useAuth();
   const location = useLocation();
 
@@ -27,7 +32,10 @@ export default function ProtectedRoute({ children, adminOnly = false }: Protecte
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  if (adminOnly && user.role !== 'admin') {
+  const canAccessAdmin =
+    user.role === 'admin' || (allowSeniorManager && user.designation === 'senior_manager');
+
+  if (adminOnly && !canAccessAdmin) {
     return (
       <div className="p-8 max-w-xl mx-auto mt-16 bg-white border border-rose-200 rounded-lg p-6 shadow-xs">
         <h2 className="text-base font-semibold text-rose-900">Access Restricted</h2>

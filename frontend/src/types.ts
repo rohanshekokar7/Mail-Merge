@@ -685,11 +685,19 @@ export interface MailMergeStatusResponse {
   items: MailMergeStatusItem[];
 }
 
+export type UserDesignation =
+  | 'student_advisor'
+  | 'student_coordinator'
+  | 'senior_manager'
+  | 'associate_manager';
+
 export interface User {
   id: number;
   email: string;
   name: string;
   role: 'admin' | 'user';
+  designation?: UserDesignation | string;
+  portfolio?: string | null;
   is_active: boolean;
   sender_name?: string | null;
   smtp_host?: string | null;
@@ -755,6 +763,20 @@ export interface AdminUserItem extends User {
   reply_rate?: number;
 }
 
+export interface PortfolioMailStats {
+  portfolio: string;
+  users_count: number;
+  mails_sent: number;
+  sent_today: number;
+  mails_opened: number;
+  mails_replied: number;
+  mails_failed: number;
+  mails_pending: number;
+  open_rate: number;
+  reply_rate: number;
+  members: AdminUserItem[];
+}
+
 export interface AdminMailMergeAuditItem {
   campaign_id: number;
   campaign_name: string;
@@ -781,6 +803,20 @@ export interface AdminMailMergeAuditItem {
   replied_count?: number;
   open_rate?: number;
   reply_rate?: number;
+}
+
+export interface PortfolioMailStats {
+  portfolio: string;
+  users_count: number;
+  mails_sent: number;
+  sent_today: number;
+  mails_opened: number;
+  mails_replied: number;
+  mails_failed: number;
+  mails_pending: number;
+  open_rate: number;
+  reply_rate: number;
+  members: AdminUserItem[];
 }
 
 export interface AdminCampaignDetailResponse {

@@ -175,6 +175,137 @@ def get_current_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
+def get_current_admin_or_senior_manager(current_user: User = Depends(get_current_user)) -> User:
+    """FastAPI dependency allowing Main Admin or Senior Managers (scoped in route)."""
+    if current_user.role != UserRole.admin and getattr(current_user, "designation", None) != "senior_manager":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator or Senior Manager access required.",
+        )
+    return current_user
+
+
+_PORTFOLIO_ALIASES = {
+    "cna": "CnA (Competitions & Associations)",
+    "competitions": "CnA (Competitions & Associations)",
+    "competitions & associations": "CnA (Competitions & Associations)",
+    "cna (competitions & associations)": "CnA (Competitions & Associations)",
+    "sna": "SnA (Startups & Alumni Relations)",
+    "startups": "SnA (Startups & Alumni Relations)",
+    "startups & alumni relations": "SnA (Startups & Alumni Relations)",
+    "sna (startups & alumni relations)": "SnA (Startups & Alumni Relations)",
+    "events": "Events",
+    "event": "Events",
+    "cmr": "CMR",
+    "corporate & media relations": "CMR",
+    "corporate and media relations": "CMR",
+    "web": "Web",
+    "web devlopment": "Web",
+    "web development": "Web",
+    "web dev": "Web",
+}
+
+
+def normalize_portfolio(raw: Optional[str]) -> Optional[str]:
+    if not raw or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    low = cleaned.lower()
+    if low in {"all", "none", "null", "n/a", "-"}:
+        return None
+    return _PORTFOLIO_ALIASES.get(low, cleaned)
+
+
+def parse_portfolios(raw: Optional[str]) -> list[str]:
+    """Split a comma/semicolon/slash-separated portfolio string into normalized unique names."""
+    if not raw or not raw.strip():
+        return []
+    import re as _re
+
+    parts = [p.strip() for p in _re.split(r"[,;/|]+", raw) if p.strip()]
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        norm = normalize_portfolio(p)
+        if norm and norm.lower() not in seen:
+            seen.add(norm.lower())
+            out.append(norm)
+    return out
+
+
+def normalize_portfolios(raw: Optional[str]) -> Optional[str]:
+    """Normalize one or more portfolios into a canonical comma-separated string."""
+    ports = parse_portfolios(raw)
+    return ", ".join(ports) if ports else None
+
+
+def get_user_portfolios(user: User) -> list[str]:
+    return parse_portfolios(getattr(user, "portfolio", None))
+
+
+def is_confidential_cmr_am(user: Optional[User]) -> bool:
+    """CMR Associate Manager mails are strictly confidential and cannot be inspected by anyone else."""
+    if not user or user.role == UserRole.admin:
+        return False
+    if getattr(user, "designation", None) != "associate_manager":
+        return False
+    ports = [p.lower() for p in get_user_portfolios(user)]
+    return any(p == "cmr" or "cmr" in p.split() or "corporate & media" in p for p in ports)
+
+
+_DESIGNATION_ALIASES = {
+    "student_advisor": "student_advisor",
+    "student advisor": "student_advisor",
+    "student cadvisor": "student_advisor",
+    "student cadvisors": "student_advisor",
+    "advisor": "student_advisor",
+    "cadvisor": "student_advisor",
+    "sa": "student_advisor",
+    "student_coordinator": "student_coordinator",
+    "student coordinator": "student_coordinator",
+    "student coordinators": "student_coordinator",
+    "coordinator": "student_coordinator",
+    "sc": "student_coordinator",
+    "senior_manager": "senior_manager",
+    "senior manager": "senior_manager",
+    "senior managers": "senior_manager",
+    "sm": "senior_manager",
+    "associate_manager": "associate_manager",
+    "associate manager": "associate_manager",
+    "associate managers": "associate_manager",
+    "associate member": "associate_manager",
+    "associate members": "associate_manager",
+    "am": "associate_manager",
+}
+
+
+def normalize_designation(raw: Optional[str], default: str = "associate_manager") -> str:
+    if not raw or not raw.strip():
+        return default
+    low = raw.strip().lower().replace("-", " ")
+    return _DESIGNATION_ALIASES.get(low, default)
+
+
+def can_view_template(user: User, template_category: Optional[str]) -> bool:
+    if user.role == UserRole.admin:
+        return True
+    user_ports = [p.lower() for p in get_user_portfolios(user)]
+    if getattr(user, "designation", None) == "student_advisor" and not user_ports:
+        return True
+    tpl_port = (template_category or "").strip().lower()
+    return bool(user_ports and tpl_port and tpl_port in user_ports)
+
+
+def can_edit_template(user: User, template_category: Optional[str]) -> bool:
+    if user.role == UserRole.admin:
+        return True
+    if getattr(user, "designation", None) == "senior_manager":
+        user_ports = [p.lower() for p in get_user_portfolios(user)]
+        tpl_port = (template_category or "").strip().lower()
+        return bool(user_ports and tpl_port and tpl_port in user_ports)
+    return False
+
+
 def contact_visibility_clause(user: User):
     """SQLAlchemy WHERE predicate restricting Contact visibility to records owned/enrolled by `user`."""
     if user.role == UserRole.admin:
