@@ -22,7 +22,7 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .auth_utils import SUPER_ADMIN_EMAIL, contact_visibility_clause
+from .auth_utils import SUPER_ADMIN_EMAIL, is_super_admin_email, contact_visibility_clause
 from .models import (
     Campaign,
     Contact,
@@ -424,7 +424,7 @@ def _build_corpus(
         return []
 
     is_admin = current_user.role == UserRole.admin
-    is_viewer_super = current_user.email.strip().lower() == SUPER_ADMIN_EMAIL
+    is_viewer_super = is_super_admin_email(current_user.email)
     uid = current_user.id
     docs: list[dict[str, Any]] = []
 
@@ -481,7 +481,7 @@ def _build_corpus(
             show_owner = bool(
                 is_admin
                 and c.user
-                and (is_viewer_super or c.user.email.strip().lower() != SUPER_ADMIN_EMAIL)
+                and (is_viewer_super or not is_super_admin_email(c.user.email))
             )
             owner_str = f"{c.user.name} {c.user.email}" if show_owner else ""
             step_texts: list[str] = []
@@ -647,7 +647,7 @@ def _build_corpus(
             show_usr = bool(
                 is_admin
                 and usr
-                and (is_viewer_super or usr.email.strip().lower() != SUPER_ADMIN_EMAIL)
+                and (is_viewer_super or not is_super_admin_email(usr.email))
             )
             sender_info = f"{usr.name} {usr.email}" if show_usr else ""
             route = (

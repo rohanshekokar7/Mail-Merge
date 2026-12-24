@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session
 from ..auth_utils import (
     ALLOWED_EMAIL_POLICY_MSG,
     SUPER_ADMIN_EMAIL,
+    SUPER_ADMIN_EMAILS,
+    is_super_admin_email,
     get_current_admin,
     get_current_admin_or_senior_manager,
     get_user_portfolios,
@@ -115,8 +117,8 @@ def get_admin_system_stats(
     now = datetime.utcnow()
     start_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    is_viewer_super = admin.email.strip().lower() == SUPER_ADMIN_EMAIL
-    user_vis_filter = [] if is_viewer_super else [func.lower(User.email) != SUPER_ADMIN_EMAIL]
+    is_viewer_super = is_super_admin_email(admin.email)
+    user_vis_filter = [] if is_viewer_super else [func.lower(User.email).notin_(SUPER_ADMIN_EMAILS)]
 
     total_users = db.scalar(select(func.count(User.id)).where(*user_vis_filter)) or 0
     active_users = (
@@ -239,7 +241,7 @@ def list_admin_users(
     start_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
     is_viewer_admin = viewer.role == UserRole.admin
-    is_viewer_super = viewer.email.strip().lower() == SUPER_ADMIN_EMAIL
+    is_viewer_super = is_super_admin_email(viewer.email)
     q = select(User).order_by(User.created_at.desc())
 
     if not is_viewer_admin:
@@ -254,7 +256,7 @@ def list_admin_users(
         )
     else:
         if not is_viewer_super:
-            q = q.where(func.lower(User.email) != SUPER_ADMIN_EMAIL)
+            q = q.where(func.lower(User.email).notin_(SUPER_ADMIN_EMAILS))
         if role in {"admin", "user"}:
             q = q.where(User.role == UserRole(role))
         if designation and designation.strip():
@@ -392,7 +394,7 @@ def list_admin_users(
                 "designation": getattr(u, "designation", "associate_manager") or "associate_manager",
                 "portfolio": getattr(u, "portfolio", None),
                 "is_active": u.is_active,
-                "is_protected_admin": u.id == 1 or u.email.strip().lower() == SUPER_ADMIN_EMAIL,
+                "is_protected_admin": u.id == 1 or is_super_admin_email(u.email),
                 "sender_name": u.sender_name or u.name,
                 "smtp_host": u.smtp_host,
                 "smtp_port": u.smtp_port,
@@ -548,10 +550,6 @@ async def import_admin_users_csv(
             if not create_missing:
                 skipped += 1
                 continue
-            if not is_allowed_portal_email(email):
-                errors.append(f"Row {idx} ({email}): disallowed email domain")
-                skipped += 1
-                continue
             pw = (default_password or "").strip() or secrets.token_urlsafe(16)
             h, s = hash_password(pw)
             u_name = name or email.split("@")[0]
@@ -588,8 +586,6 @@ def create_admin_user(
     db: Session = Depends(get_db),
 ):
     clean_email = payload.email.strip().lower()
-    if not is_allowed_portal_email(clean_email):
-        raise HTTPException(status_code=400, detail=ALLOWED_EMAIL_POLICY_MSG)
     existing = db.scalar(select(User).where(User.email == clean_email))
     if existing:
         raise HTTPException(status_code=400, detail="A user with this email already exists.")
@@ -638,7 +634,7 @@ def update_admin_user(
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    if user.email.strip().lower() == SUPER_ADMIN_EMAIL and admin.email.strip().lower() != SUPER_ADMIN_EMAIL:
+    if is_super_admin_email(user.email) and not is_super_admin_email(admin.email):
         raise HTTPException(status_code=403, detail="Protected system account cannot be modified.")
 
     if payload.name is not None:
@@ -702,7 +698,7 @@ def set_admin_user_daily_limit(
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    if user.email.strip().lower() == SUPER_ADMIN_EMAIL and admin.email.strip().lower() != SUPER_ADMIN_EMAIL:
+    if is_super_admin_email(user.email) and not is_super_admin_email(admin.email):
         raise HTTPException(status_code=403, detail="Protected system account cannot be modified.")
 
     if payload.reset_to_normal or payload.custom_daily_limit is None:
@@ -748,7 +744,7 @@ def delete_admin_user(
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    if user.email.strip().lower() == SUPER_ADMIN_EMAIL:
+    if is_super_admin_email(user.email):
         raise HTTPException(status_code=403, detail="Protected system account cannot be deleted.")
 
     db.delete(user)

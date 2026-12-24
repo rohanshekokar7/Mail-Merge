@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func, distinct, case, or_
 from sqlalchemy.orm import Session
 
-from ..auth_utils import SUPER_ADMIN_EMAIL, contact_visibility_clause, get_current_user
+from ..auth_utils import SUPER_ADMIN_EMAILS, contact_visibility_clause, get_current_user
 from ..cache import cache_get_json, cache_set_json, make_cache_key
 from ..db import get_db
 from ..models import (
@@ -184,7 +184,7 @@ def analytics(
     all_campaigns = db.execute(camp_opts_q).all()
 
     users_opts_q = select(User.id, User.name, User.email, User.role).where(
-        func.lower(User.email) != SUPER_ADMIN_EMAIL
+        func.lower(User.email).notin_(SUPER_ADMIN_EMAILS)
     )
     if not is_admin:
         users_opts_q = users_opts_q.where(User.id == current_user.id)

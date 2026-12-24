@@ -20,6 +20,7 @@ from ..models import User, UserRole
 from ..auth_utils import (
     ALLOWED_EMAIL_POLICY_MSG,
     SUPER_ADMIN_EMAIL,
+    is_super_admin_email,
     decode_access_token,
     hash_password,
     is_allowed_portal_email,
@@ -174,12 +175,12 @@ def register_user(request: Request, payload: UserRegisterRequest, db: Session = 
 def login_user(request: Request, payload: UserLoginRequest, db: Session = Depends(get_db)):
     _enforce_auth_rate_limit(request, "login", limit=25)
     clean_email = payload.email.strip().lower()
-    if not is_allowed_portal_email(clean_email):
+    user = db.scalar(select(User).where(User.email == clean_email))
+    if not user and not is_allowed_portal_email(clean_email):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=ALLOWED_EMAIL_POLICY_MSG,
         )
-    user = db.scalar(select(User).where(User.email == clean_email))
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -377,9 +378,12 @@ def google_login(
     safe_return = return_path if (return_path and return_path.startswith("/")) else "/login"
     sep = "&" if "?" in safe_return else "?"
 
-    if email_hint and not is_allowed_portal_email(email_hint):
-        err_msg = urllib.parse.quote(ALLOWED_EMAIL_POLICY_MSG)
-        return RedirectResponse(url=f"{origin}{safe_return}{sep}google_error={err_msg}")
+    if email_hint:
+        hint_clean = email_hint.strip().lower()
+        hint_exists = db.scalar(select(User.id).where(User.email == hint_clean)) is not None
+        if not hint_exists and not is_allowed_portal_email(hint_clean):
+            err_msg = urllib.parse.quote(ALLOWED_EMAIL_POLICY_MSG)
+            return RedirectResponse(url=f"{origin}{safe_return}{sep}google_error={err_msg}")
 
     link_user: Optional[User] = None
     if auth_token:
@@ -389,9 +393,6 @@ def google_login(
             if uid:
                 u_obj = db.get(User, int(uid))
                 if u_obj and u_obj.is_active:
-                    if not is_allowed_portal_email(u_obj.email):
-                        err_msg = urllib.parse.quote(ALLOWED_EMAIL_POLICY_MSG)
-                        return RedirectResponse(url=f"{origin}{safe_return}{sep}google_error={err_msg}")
                     link_user = u_obj
         except Exception:
             link_user = None
@@ -446,16 +447,16 @@ def google_callback(
         err_msg = urllib.parse.quote("Google account did not return an email address.")
         return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 
-    # STRICT POLICY: Block all unauthorized non-cell OAuth verifications immediately
-    if not is_allowed_portal_email(email):
-        err_msg = urllib.parse.quote(
-            f"Access denied for {email}: Only official @ecell-iitkgp.co.in cell mail IDs are permitted. "
-            "Google OAuth verification is disabled for external accounts."
-        )
-        return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
-
     link_user = db.get(User, link_user_id) if link_user_id else None
     user = db.scalar(select(User).where(User.email == email))
+
+    # Allow any user already provisioned by an Admin, or official cell emails, or an Admin linking an account
+    is_admin_linking = bool(link_user and link_user.is_active and link_user.role == UserRole.admin)
+    if not user and not is_admin_linking and not is_allowed_portal_email(email):
+        err_msg = urllib.parse.quote(
+            f"Access denied for {email}: Your account has not been provisioned by an administrator."
+        )
+        return RedirectResponse(url=f"{target_base}{sep}google_error={err_msg}")
 
     # Case 1: Logged-in user clicked "Connect Google" from Settings
     if link_user and link_user.is_active:
@@ -469,7 +470,7 @@ def google_callback(
                     name=info.get("name") or link_user.name or email.split("@")[0],
                     hashed_password=h,
                     salt=s,
-                    role=UserRole.admin if email == SUPER_ADMIN_EMAIL else UserRole.user,
+                    role=UserRole.admin if is_super_admin_email(email) else UserRole.user,
                     is_active=True,
                     sender_name=info.get("name") or link_user.sender_name or email.split("@")[0],
                     smtp_username=email,
@@ -501,7 +502,7 @@ def google_callback(
         db.add(user)
         db.flush()
 
-    if email == SUPER_ADMIN_EMAIL and user.role != UserRole.admin:
+    if is_super_admin_email(email) and user.role != UserRole.admin:
         user.role = UserRole.admin
 
     if not user.is_active:

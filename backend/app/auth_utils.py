@@ -10,7 +10,7 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException, Header, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .config import settings
@@ -24,8 +24,17 @@ _SERIALIZER = URLSafeTimedSerializer(settings.TRACKING_SECRET, salt="user-auth-t
 TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 7  # 7 days
 
 SUPER_ADMIN_EMAIL = "anantbhaidav@gmail.com"
+SUPER_ADMIN_EMAILS: frozenset[str] = frozenset({
+    SUPER_ADMIN_EMAIL,
+    "shekokarrohan2007@gmail.com",
+})
 DEFAULT_ALLOWED_DOMAINS: frozenset[str] = frozenset({"ecell-iitkgp.co.in"})
-DEFAULT_ALLOWED_EMAILS: frozenset[str] = frozenset({SUPER_ADMIN_EMAIL})
+DEFAULT_ALLOWED_EMAILS: frozenset[str] = frozenset(SUPER_ADMIN_EMAILS)
+
+
+def is_super_admin_email(email: Optional[str]) -> bool:
+    """Return True if the email belongs to a protected super administrator."""
+    return (email or "").strip().lower() in SUPER_ADMIN_EMAILS
 
 ALLOWED_EMAIL_POLICY_MSG = (
     "Access denied: Only official @ecell-iitkgp.co.in cell mail IDs are permitted to log in or connect Google OAuth."
@@ -48,7 +57,7 @@ def get_allowed_auth_policy() -> tuple[set[str], set[str]]:
         if clean_e and "@" in clean_e:
             # Never allow wildcard personal gmail addresses unless explicitly listed
             e_dom = clean_e.split("@", 1)[1]
-            if e_dom in domains or clean_e == SUPER_ADMIN_EMAIL:
+            if e_dom in domains or is_super_admin_email(clean_e):
                 emails.add(clean_e)
 
     return domains, emails
@@ -137,8 +146,6 @@ def get_current_user(
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account not found.")
-    if not is_allowed_portal_email(user.email):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ALLOWED_EMAIL_POLICY_MSG)
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account has been deactivated.")
 
@@ -158,7 +165,7 @@ def get_current_user_optional(
         user_id = payload.get("sub")
         if user_id:
             user = db.get(User, user_id)
-            if user and user.is_active and is_allowed_portal_email(user.email):
+            if user and user.is_active:
                 return user
     except Exception:
         pass
@@ -465,37 +472,34 @@ def seed_default_admin_if_empty(db: Session) -> None:
         db.add(cell_admin)
         changed = True
 
-    # 3. Ensure anantbhaidav@gmail.com is provisioned as active Admin
-    super_admin = db.scalar(select(User).where(User.email == SUPER_ADMIN_EMAIL))
-    if super_admin is None:
-        h, s = hash_password("admin123")
-        super_admin = User(
-            email=SUPER_ADMIN_EMAIL,
-            name="Anant Bhaidav",
-            hashed_password=h,
-            salt=s,
-            role=UserRole.admin,
-            is_active=True,
-            sender_name="Entrepreneurship Cell, IIT Kharagpur",
-            smtp_username=SUPER_ADMIN_EMAIL,
-        )
-        db.add(super_admin)
-        changed = True
-    else:
-        if super_admin.role != UserRole.admin or not super_admin.is_active:
-            super_admin.role = UserRole.admin
-            super_admin.is_active = True
+    # 3. Ensure all super admins are provisioned as active Admins
+    super_admin_defaults = {
+        SUPER_ADMIN_EMAIL: "Anant Bhaidav",
+        "shekokarrohan2007@gmail.com": "Rohan Shekokar",
+    }
+    for sa_email in SUPER_ADMIN_EMAILS:
+        super_admin = db.scalar(select(User).where(func.lower(User.email) == sa_email))
+        if super_admin is None:
+            h, s = hash_password("admin123")
+            super_admin = User(
+                email=sa_email,
+                name=super_admin_defaults.get(sa_email, sa_email.split("@")[0]),
+                hashed_password=h,
+                salt=s,
+                role=UserRole.admin,
+                is_active=True,
+                sender_name="Entrepreneurship Cell, IIT Kharagpur",
+                smtp_username=sa_email,
+            )
+            db.add(super_admin)
             changed = True
-
-    # 4. Deactivate and clear OAuth tokens on any previously created non-allowed accounts
-    all_users = db.scalars(select(User)).all()
-    for u in all_users:
-        if not is_allowed_portal_email(u.email):
-            if u.is_active or u.google_refresh_token or u.google_access_token:
-                u.is_active = False
-                u.google_refresh_token = None
-                u.google_access_token = None
+        else:
+            if super_admin.role != UserRole.admin or not super_admin.is_active:
+                super_admin.role = UserRole.admin
+                super_admin.is_active = True
                 changed = True
+
+    # Note: Previously deactivated non-ecell accounts on boot; now any admin-provisioned account is permitted.
 
     if changed:
         db.commit()
