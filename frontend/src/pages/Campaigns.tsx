@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   createCampaign,
+  deleteCampaign,
   duplicateCampaign,
   listCampaigns,
 } from '../api';
@@ -91,6 +92,13 @@ export default function Campaigns() {
       setDupName('');
       setDupCopyRecipients(false);
       navigate(`/campaigns/${res.id}`);
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: number) => deleteCampaign(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['campaigns'] });
     },
   });
 
@@ -257,9 +265,22 @@ export default function Campaigns() {
                           e.stopPropagation();
                           navigate(`/campaigns/${c.id}`);
                         }}
-                        className="text-[#0b57d0] hover:underline text-xs font-semibold cursor-pointer"
+                        className="text-[#0b57d0] hover:underline text-xs font-semibold mr-3 cursor-pointer"
                       >
                         Report
+                      </button>
+                      <button
+                        type="button"
+                        disabled={remove.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm(`Delete campaign "${c.name}"? This cannot be undone.`)) {
+                            remove.mutate(c.id);
+                          }
+                        }}
+                        className="text-rose-600 hover:text-rose-800 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        Delete
                       </button>
                     </td>
                   </tr>
@@ -305,6 +326,22 @@ export default function Campaigns() {
                       {fmtPct(c.summary?.reply_rate)}
                     </div>
                   </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={remove.isPending}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (window.confirm(`Delete campaign "${c.name}"? This cannot be undone.`)) {
+                        remove.mutate(c.id);
+                      }
+                    }}
+                    className="text-rose-600 hover:text-rose-800 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    Delete
+                  </button>
                 </div>
               </div>
             ))}

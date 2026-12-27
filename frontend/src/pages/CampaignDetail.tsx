@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
+  deleteCampaign,
   enrollCampaign,
   getCampaign,
   getCampaignStats,
@@ -666,6 +667,14 @@ export default function CampaignDetail() {
     },
   });
 
+  const delCampaign = useMutation({
+    mutationFn: () => deleteCampaign(campaignId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+      navigate('/campaigns');
+    },
+  });
+
   const toggleSheetSync = useMutation({
     mutationFn: async (enabled: boolean) =>
       patchCampaign(campaignId, { sheet_sync_enabled: enabled }),
@@ -762,6 +771,19 @@ export default function CampaignDetail() {
                 {campaign.status === 'paused' ? 'Resume Queue' : 'Pause Queue'}
               </button>
             )}
+
+            <button
+              type="button"
+              disabled={delCampaign.isPending}
+              onClick={() => {
+                if (window.confirm(`Delete campaign "${campaign.name}"? This cannot be undone.`)) {
+                  delCampaign.mutate();
+                }
+              }}
+              className="px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              {delCampaign.isPending ? 'Deleting...' : 'Delete'}
+            </button>
 
             {csvTotal > sentCount && (
               <button
