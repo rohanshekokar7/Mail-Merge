@@ -81,6 +81,45 @@ function filterStyleDeclarations(styleText: string): string {
     .join('; ');
 }
 
+function promoteSemanticInlineFormatting(root: HTMLElement): void {
+  const spans = Array.from(root.querySelectorAll('span'));
+  for (const span of spans) {
+    if (
+      span.closest('[data-signature="true"]') ||
+      span.hasAttribute('data-token') ||
+      span.classList.contains('streak-token')
+    ) {
+      continue;
+    }
+    const fw = (span.style.fontWeight || '').trim().toLowerCase();
+    const fs = (span.style.fontStyle || '').trim().toLowerCase();
+    const td = (span.style.textDecoration || span.style.textDecorationLine || '').trim().toLowerCase();
+
+    const isBold = fw === 'bold' || fw === 'bolder' || (Number.isFinite(Number(fw)) && Number(fw) >= 600);
+    const isItalic = fs === 'italic' || fs === 'oblique';
+    const isUnderline = td.includes('underline') && !span.closest('a');
+
+    if (!isBold && !isItalic && !isUnderline) continue;
+
+    // Wrap inner contents in semantic tags so bold/italic/underline survive style sanitization
+    let wrapper: HTMLElement | null = null;
+    const wrapWith = (tag: 'strong' | 'em' | 'u') => {
+      const el = document.createElement(tag);
+      if (!wrapper) {
+        while (span.firstChild) el.appendChild(span.firstChild);
+        wrapper = el;
+      } else {
+        el.appendChild(wrapper);
+        wrapper = el;
+      }
+    };
+    if (isUnderline) wrapWith('u');
+    if (isItalic) wrapWith('em');
+    if (isBold) wrapWith('strong');
+    if (wrapper) span.appendChild(wrapper);
+  }
+}
+
 function cleanDomFragment(root: HTMLElement): void {
   // 1. Unwrap explicit merge-token chips into plain text
   const tokens = Array.from(root.querySelectorAll('[data-token], .streak-token'));
@@ -295,6 +334,8 @@ export default function GmailComposer({
       temp.innerHTML = htmlData;
       // Strip <meta>, <style>, <script> tags from clipboard HTML
       temp.querySelectorAll('meta, style, script, link').forEach((n) => n.remove());
+      // Preserve Google Docs / rich-text bold, italic, underline as semantic tags before cleaning styles
+      promoteSemanticInlineFormatting(temp);
       // Strip inline font/color/size/background overrides on all pasted inline spans/fonts
       temp.querySelectorAll('span, font, p, div, li').forEach((el) => {
         if (el.closest('a')) return;
