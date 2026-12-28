@@ -567,9 +567,6 @@ def retry_failed_sends(
         r.error = None
         r.send_at = now_utc
 
-    if c.status == CampaignStatus.completed:
-        c.status = CampaignStatus.active
-
     res = _dispatch_rows_with_safe_plan(db, c, current_user, rows, always_commit=True)
     invalidate_analytics_cache()
     if c.sheet_sync_enabled and c.sheet_id:
