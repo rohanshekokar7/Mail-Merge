@@ -75,6 +75,18 @@ def _post_form(url: str, data: dict[str, str]) -> dict:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")
+        low = body.lower()
+        if "unauthorized_client" in low:
+            raise RuntimeError(
+                "Google OAuth error (401 unauthorized_client): Stored refresh token does not match "
+                "the server's GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET. Reconnect your Google account "
+                "in Settings -> Email account (and verify GOOGLE_CLIENT_ID/SECRET on the server)."
+            ) from e
+        if "invalid_grant" in low:
+            raise RuntimeError(
+                "Google OAuth error (invalid_grant): Refresh token expired or revoked. "
+                "Reconnect your Google account in Settings -> Email account."
+            ) from e
         raise RuntimeError(f"Google OAuth error ({e.code}): {body}") from e
 
 

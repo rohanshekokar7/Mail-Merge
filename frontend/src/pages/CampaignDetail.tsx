@@ -13,6 +13,7 @@ import {
   pauseCampaign,
   putCampaignSteps,
   resumeCampaign,
+  retryFailedSends,
   sendSafeBatchNow,
   syncCampaignSheetNow,
 } from '../api';
@@ -635,6 +636,7 @@ export default function CampaignDetail() {
   const queryClient = useQueryClient();
   const campaignId = Number(id);
   const [batchSending, setBatchSending] = useState(false);
+  const [retryingFailed, setRetryingFailed] = useState(false);
   const [batchMsg, setBatchMsg] = useState<string | null>(null);
   const [sheetSyncMsg, setSheetSyncMsg] = useState<{
     kind: 'ok' | 'err';
@@ -712,6 +714,7 @@ export default function CampaignDetail() {
 
   const csvTotal = stats?.total_sends || stats?.enrolled || stats?.recipients || 0;
   const sentCount = stats?.sent ?? 0;
+  const failedCount = campaign.summary?.failed ?? 0;
   const seenCount = stats?.unique_opens ?? 0;
   const repliedCount = stats?.unique_replies ?? 0;
   const openRate = stats ? pct(stats.rates.open) : '0.0%';
@@ -784,6 +787,40 @@ export default function CampaignDetail() {
             >
               {delCampaign.isPending ? 'Deleting...' : 'Delete'}
             </button>
+
+            {failedCount > 0 && (
+              <button
+                type="button"
+                disabled={retryingFailed}
+                onClick={async () => {
+                  setRetryingFailed(true);
+                  setBatchMsg(null);
+                  try {
+                    const res = await retryFailedSends(campaignId);
+                    setBatchMsg(
+                      res.retried > 0
+                        ? res.immediate_count > 0
+                          ? `Rescheduled ${res.retried} failed emails (${res.immediate_count} sending now, ${res.deferred_count} queued).`
+                          : `Rescheduled ${res.retried} failed emails${res.first_send_label ? ` starting ${res.first_send_label}` : ' for next working hours'}.`
+                        : 'No failed emails found to reschedule.',
+                    );
+                    queryClient.invalidateQueries({ queryKey: ['campaign', campaignId] });
+                    queryClient.invalidateQueries({ queryKey: ['campaigns'] });
+                    queryClient.invalidateQueries({ queryKey: ['campaign-stats', campaignId] });
+                    queryClient.invalidateQueries({
+                      queryKey: ['campaign-recipients', campaignId],
+                    });
+                  } catch (err: any) {
+                    setBatchMsg(err?.response?.data?.detail || 'Failed to reschedule failed emails.');
+                  } finally {
+                    setRetryingFailed(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:bg-amber-300 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+              >
+                {retryingFailed ? 'Rescheduling...' : `Retry Failed (${failedCount})`}
+              </button>
+            )}
 
             {csvTotal > sentCount && (
               <button

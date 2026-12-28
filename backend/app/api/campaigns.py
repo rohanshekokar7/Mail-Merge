@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -445,6 +446,43 @@ def send_now(
     }
 
 
+def _dispatch_rows_with_safe_plan(
+    db: Session,
+    c: Campaign,
+    current_user: User,
+    rows: list[ScheduledSend],
+    *,
+    always_commit: bool = False,
+) -> dict:
+    """Schedule deferred sends into safe working-hours slots and blast immediate ones."""
+    from ..campaigns.window import compute_safe_schedule_plan
+
+    plan = compute_safe_schedule_plan(
+        db, len(rows), user=c.user or current_user, allow_immediate=True
+    )
+    imm_count = plan["immediate_count"]
+    imm_rows = rows[:imm_count]
+    def_rows = rows[imm_count:]
+    slots = plan.get("scheduled_slots_utc") or []
+    now_utc = datetime.utcnow()
+    for r in imm_rows:
+        if r.send_at and r.send_at < now_utc:
+            r.send_at = now_utc
+    for idx, r in enumerate(def_rows):
+        if idx < len(slots):
+            r.send_at = slots[idx]
+    if def_rows or always_commit:
+        db.commit()
+    if imm_rows:
+        blast_pending_sends([r.id for r in imm_rows])
+    return {
+        "queued": len(rows),
+        "immediate_count": len(imm_rows),
+        "deferred_count": len(def_rows),
+        "first_send_label": plan.get("first_send_label"),
+    }
+
+
 @router.post("/{campaign_id}/sends/send-all")
 def send_all_now(
     campaign_id: int,
@@ -470,28 +508,7 @@ def send_all_now(
     if not rows:
         return {"queued": 0, "immediate_count": 0, "deferred_count": 0}
 
-    from ..campaigns.window import compute_safe_schedule_plan
-
-    plan = compute_safe_schedule_plan(
-        db, len(rows), user=c.user or current_user, allow_immediate=True
-    )
-    imm_count = plan["immediate_count"]
-    imm_rows = rows[:imm_count]
-    def_rows = rows[imm_count:]
-    slots = plan.get("scheduled_slots_utc") or []
-    for idx, r in enumerate(def_rows):
-        if idx < len(slots):
-            r.send_at = slots[idx]
-    if def_rows:
-        db.commit()
-    if imm_rows:
-        blast_pending_sends([r.id for r in imm_rows])
-    return {
-        "queued": len(rows),
-        "immediate_count": len(imm_rows),
-        "deferred_count": len(def_rows),
-        "first_send_label": plan.get("first_send_label"),
-    }
+    return _dispatch_rows_with_safe_plan(db, c, current_user, rows)
 
 
 @router.post("/{campaign_id}/sends/send-safe-batch")
@@ -519,28 +536,46 @@ def send_safe_batch_now(
     if not rows:
         return {"queued": 0, "immediate_count": 0, "deferred_count": 0}
 
-    from ..campaigns.window import compute_safe_schedule_plan
+    return _dispatch_rows_with_safe_plan(db, c, current_user, rows)
 
-    plan = compute_safe_schedule_plan(
-        db, len(rows), user=c.user or current_user, allow_immediate=True
+
+@router.post("/{campaign_id}/sends/retry-failed")
+def retry_failed_sends(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Reset all failed sends in this campaign to pending and reschedule them safely."""
+    c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
+    rows = list(
+        db.scalars(
+            select(ScheduledSend)
+            .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .where(
+                Enrollment.campaign_id == campaign_id,
+                ScheduledSend.status == SendStatus.failed,
+            )
+            .order_by(ScheduledSend.send_at.asc())
+        ).all()
     )
-    imm_count = plan["immediate_count"]
-    imm_rows = rows[:imm_count]
-    def_rows = rows[imm_count:]
-    slots = plan.get("scheduled_slots_utc") or []
-    for idx, r in enumerate(def_rows):
-        if idx < len(slots):
-            r.send_at = slots[idx]
-    if def_rows:
-        db.commit()
-    if imm_rows:
-        blast_pending_sends([r.id for r in imm_rows])
-    return {
-        "queued": len(rows),
-        "immediate_count": len(imm_rows),
-        "deferred_count": len(def_rows),
-        "first_send_label": plan.get("first_send_label"),
-    }
+    if not rows:
+        return {"retried": 0, "queued": 0, "immediate_count": 0, "deferred_count": 0}
+
+    now_utc = datetime.utcnow()
+    for r in rows:
+        r.status = SendStatus.pending
+        r.error = None
+        r.send_at = now_utc
+
+    if c.status == CampaignStatus.completed:
+        c.status = CampaignStatus.active
+
+    res = _dispatch_rows_with_safe_plan(db, c, current_user, rows, always_commit=True)
+    invalidate_analytics_cache()
+    if c.sheet_sync_enabled and c.sheet_id:
+        from ..gmail.sheets import enqueue_campaign_sheet_sync
+        enqueue_campaign_sheet_sync(c.id)
+    return {"retried": len(rows), **res}
 
 
 @router.get("/{campaign_id}/upcoming")

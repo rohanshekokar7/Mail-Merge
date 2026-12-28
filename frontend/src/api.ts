@@ -353,6 +353,17 @@ export const sendAll = (campaignId: number) =>
     .post<{ queued: number }>(`/api/campaigns/${campaignId}/sends/send-all`)
     .then((r) => r.data);
 
+export const retryFailedSends = (campaignId: number) =>
+  http
+    .post<{
+      retried: number;
+      queued: number;
+      immediate_count: number;
+      deferred_count: number;
+      first_send_label?: string | null;
+    }>(`/api/campaigns/${campaignId}/sends/retry-failed`)
+    .then((r) => r.data);
+
 // Auth
 export const getEmailStatus = () =>
   http.get<EmailStatus>('/api/auth/email/status').then((r) => r.data);
