@@ -647,6 +647,7 @@ export default function CampaignDetail() {
     queryKey: ['campaign', campaignId],
     queryFn: () => getCampaign(campaignId),
     enabled: Number.isFinite(campaignId),
+    refetchInterval: 15000,
   });
 
   const { data: stats } = useQuery({
