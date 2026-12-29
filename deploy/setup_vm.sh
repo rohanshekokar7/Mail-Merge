@@ -85,6 +85,9 @@ systemctl enable dripbox.service
 # Always restart so a code change actually takes effect (enable --now is a no-op
 # if the unit is already running).
 systemctl restart dripbox.service
+if systemctl list-unit-files | grep -q '^dripbox-worker\.service'; then
+  systemctl restart dripbox-worker.service
+fi
 systemctl status dripbox.service --no-pager | tail -15 || true
 
 echo "Setup complete. App listening on port 8000."
