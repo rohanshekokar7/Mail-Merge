@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { isSafeExternalUrl, sanitizeHtml } from '../utils/sanitize';
 
 interface SignatureEditorProps {
   value: string;
@@ -18,13 +19,13 @@ export default function SignatureEditor({
   useEffect(() => {
     if (!editorRef.current) return;
     if (editorRef.current.innerHTML !== value) {
-      editorRef.current.innerHTML = value || '';
+      editorRef.current.innerHTML = sanitizeHtml(value || '');
     }
   }, [value]);
 
   const emitChange = () => {
     if (!editorRef.current) return;
-    onChange(editorRef.current.innerHTML);
+    onChange(sanitizeHtml(editorRef.current.innerHTML));
   };
 
   const exec = (cmd: string, val?: string) => {
@@ -37,6 +38,10 @@ export default function SignatureEditor({
   const handleInsertLink = () => {
     const url = window.prompt('Enter URL (e.g. https://www.ecell-iitkgp.in):', 'https://');
     if (url && url.trim() && url !== 'https://') {
+      if (!isSafeExternalUrl(url.trim(), true)) {
+        window.alert('Only http://, https://, or mailto: links are allowed.');
+        return;
+      }
       exec('createLink', url.trim());
     }
   };
@@ -44,13 +49,26 @@ export default function SignatureEditor({
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    if (!allowedTypes.has(file.type.toLowerCase())) {
+      window.alert('Only PNG, JPEG, WebP, or GIF images are allowed (SVG is blocked for security).');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 250 * 1024) {
+      window.alert('Signature image must be 250 KB or smaller.');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (ev) => {
       const dataUrl = ev.target?.result as string;
       if (!dataUrl || !editorRef.current) return;
       editorRef.current.focus();
-      const imgHtml = `<img src="${dataUrl}" alt="Signature image" style="max-height:110px;width:auto;display:inline-block;vertical-align:middle;margin:4px 0;" />`;
-      document.execCommand('insertHTML', false, imgHtml);
+      const safeImg = sanitizeHtml(
+        `<img src="${dataUrl}" alt="Signature image" style="max-height:110px;width:auto;display:inline-block;vertical-align:middle;margin:4px 0;" />`,
+      );
+      document.execCommand('insertHTML', false, safeImg);
       emitChange();
     };
     reader.readAsDataURL(file);
@@ -63,7 +81,7 @@ export default function SignatureEditor({
       <input
         ref={imageInputRef}
         type="file"
-        accept="image/*"
+        accept="image/png,image/jpeg,image/webp,image/gif"
         onChange={handleImageUpload}
         className="hidden"
       />

@@ -496,11 +496,13 @@ async def import_admin_users_csv(
     admin: User = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(2 * 1024 * 1024 + 1)
+    if len(raw_bytes) > 2 * 1024 * 1024:
+        raise HTTPException(413, "CSV file exceeds 2 MB limit.")
     try:
         text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
-        text = raw_bytes.decode("latin-1")
+        text = raw_bytes.decode("cp1252", errors="replace")
 
     reader = csv.DictReader(io.StringIO(text))
     if not reader.fieldnames:
@@ -525,9 +527,14 @@ async def import_admin_users_csv(
     fallback_desig = normalize_designation(default_designation) if default_designation else "associate_manager"
     fallback_port = normalize_portfolios(default_portfolio) if default_portfolio else None
 
+    if default_password and default_password.strip() and len(default_password.strip()) < 10:
+        raise HTTPException(400, "Default password must be at least 10 characters.")
+
     for idx, row in enumerate(reader, start=2):
         email = _pick(row, ["email", "e-mail", "mail", "email address"]).lower()
-        if not email:
+        if not email or "@" not in email or " " in email:
+            if email:
+                errors.append(f"Row {idx}: invalid email '{email}'")
             skipped += 1
             continue
 
@@ -540,6 +547,10 @@ async def import_admin_users_csv(
 
         existing = db.scalar(select(User).where(func.lower(User.email) == email))
         if existing:
+            if (existing.role == UserRole.admin or is_super_admin_email(existing.email)) and not is_super_admin_email(admin.email):
+                errors.append(f"Row {idx}: skipped protected admin '{email}'")
+                skipped += 1
+                continue
             if name and (not existing.name or existing.name == existing.email):
                 existing.name = name
             existing.designation = desig
@@ -562,6 +573,7 @@ async def import_admin_users_csv(
                 designation=desig,
                 portfolio=port,
                 is_active=True,
+                email_verified=True,
                 sender_name=u_name,
                 smtp_username=email,
                 created_at=datetime.utcnow(),
@@ -634,7 +646,7 @@ def update_admin_user(
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    if is_super_admin_email(user.email) and not is_super_admin_email(admin.email):
+    if (is_super_admin_email(user.email) or user.id == 1) and not is_super_admin_email(admin.email):
         raise HTTPException(status_code=403, detail="Protected system account cannot be modified.")
 
     if payload.name is not None:
@@ -642,6 +654,8 @@ def update_admin_user(
     if payload.sender_name is not None:
         user.sender_name = payload.sender_name.strip() or None
     if payload.role is not None:
+        if (payload.role == UserRole.admin or user.role == UserRole.admin) and not is_super_admin_email(admin.email):
+            raise HTTPException(status_code=403, detail="Only super admins can grant or revoke admin role.")
         user.role = payload.role
     if payload.designation is not None:
         user.designation = normalize_designation(payload.designation)
@@ -651,11 +665,16 @@ def update_admin_user(
         if user.id == admin.id and not payload.is_active:
             raise HTTPException(status_code=400, detail="You cannot deactivate your own account.")
         user.is_active = payload.is_active
+        if not payload.is_active:
+            user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
 
     if payload.reset_password:
+        if len(payload.reset_password) < 10:
+            raise HTTPException(status_code=400, detail="Reset password must be at least 10 characters.")
         h, s = hash_password(payload.reset_password)
         user.hashed_password = h
         user.salt = s
+        user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
 
     if payload.reset_daily_limit:
         user.custom_daily_limit = None
@@ -678,7 +697,7 @@ def update_admin_user(
         "ok": True,
         "user_id": user.id,
         "email": user.email,
-        "role": str(user.role),
+        "role": user.role.value if hasattr(user.role, "value") else str(user.role),
         "is_active": user.is_active,
         "daily_limit": effective_lim,
         "normal_daily_limit": normal_lim,
@@ -744,8 +763,10 @@ def delete_admin_user(
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    if is_super_admin_email(user.email):
+    if is_super_admin_email(user.email) or user.id == 1:
         raise HTTPException(status_code=403, detail="Protected system account cannot be deleted.")
+    if user.role == UserRole.admin and not is_super_admin_email(admin.email):
+        raise HTTPException(status_code=403, detail="Only super admins can delete administrator accounts.")
 
     db.delete(user)
     db.commit()
@@ -1261,7 +1282,10 @@ def list_admin_sends(
 
     cmr_ids = _confidential_cmr_am_ids(db, admin.id)
     if cmr_ids:
-        base_q = base_q.where(or_(Campaign.user_id.is_(None), Campaign.user_id.notin_(cmr_ids)))
+        base_q = base_q.where(
+            or_(Campaign.user_id.is_(None), Campaign.user_id.notin_(cmr_ids)),
+            or_(Contact.user_id.is_(None), Contact.user_id.notin_(cmr_ids)),
+        )
 
     if user_id is not None:
         base_q = base_q.where(Campaign.user_id == user_id)
@@ -1575,7 +1599,10 @@ def list_admin_activity_log(
 
     cmr_ids = _confidential_cmr_am_ids(db, admin.id)
     if cmr_ids:
-        base_q = base_q.where(or_(Campaign.user_id.is_(None), Campaign.user_id.notin_(cmr_ids)))
+        base_q = base_q.where(
+            or_(Campaign.user_id.is_(None), Campaign.user_id.notin_(cmr_ids)),
+            or_(Contact.user_id.is_(None), Contact.user_id.notin_(cmr_ids)),
+        )
 
     if user_id is not None:
         base_q = base_q.where(Campaign.user_id == user_id)

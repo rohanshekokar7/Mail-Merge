@@ -24,9 +24,12 @@ from .spintax import (
 )
 
 
+from ..html_sanitize import is_safe_http_url
+
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent.parent / "templates"
 
 _URL_RE = re.compile(r"https?://[^\s<>\"')]+")
+_RESERVED_CTX_KEYS = frozenset({"name", "email", "unsubscribe_keyword", "unsubscribe_url"})
 
 
 def _file_env() -> Environment:
@@ -43,19 +46,21 @@ def _context(
     send_id: Optional[int] = None,
 ) -> dict:
     resolved_base = (base_url or settings.BASE_URL).rstrip("/")
-    ctx = {
-        "name": contact.name or "",
-        "email": contact.email,
-        "unsubscribe_keyword": settings.UNSUBSCRIBE_KEYWORD,
-        "unsubscribe_url": build_unsubscribe_url(
-            resolved_base,
-            contact_id=contact.id,
-            send_id=send_id,
-            email=contact.email,
-        ),
-    }
+    ctx: dict = {}
     for k, v in (contact.custom_fields or {}).items():
+        if k in _RESERVED_CTX_KEYS:
+            continue
         ctx[k] = v.strip() if isinstance(v, str) else v
+    # System-controlled keys are assigned last so spreadsheet columns cannot shadow them
+    ctx["name"] = contact.name or ""
+    ctx["email"] = contact.email
+    ctx["unsubscribe_keyword"] = settings.UNSUBSCRIBE_KEYWORD
+    ctx["unsubscribe_url"] = build_unsubscribe_url(
+        resolved_base,
+        contact_id=contact.id,
+        send_id=send_id,
+        email=contact.email,
+    )
     return enrich_render_context(ctx)
 
 
@@ -118,8 +123,10 @@ def _instrument_html(db: Session, html: str, send: ScheduledSend, base: str) -> 
     soup = BeautifulSoup(html, "html.parser")
 
     for a in soup.find_all("a"):
-        href = a.get("href")
-        if not href or href.startswith("mailto:") or href.startswith("#") or "/t/u/" in href:
+        href = (a.get("href") or "").strip()
+        if not href or not is_safe_http_url(href, allow_mailto=False):
+            continue
+        if href.startswith(f"{base}/t/u/") or href.startswith(f"{base}/t/c/"):
             continue
         token = _new_token()
         db.add(TrackingToken(send_id=send.id, kind=TokenKind.click, url=href, token=token))
@@ -141,12 +148,16 @@ def _instrument_plaintext(db: Session, body: str, send: ScheduledSend, base: str
     """Plaintext: rewrite inline URLs through the click tracker. No open tracking
     (would require a visible footer link, which we deliberately omit)."""
     def _replace(match: re.Match[str]) -> str:
-        url = match.group(0)
-        if "/t/u/" in url:
-            return url
+        raw_url = match.group(0)
+        url = raw_url.rstrip(".,;:!?")
+        trailing = raw_url[len(url):]
+        if not is_safe_http_url(url, allow_mailto=False):
+            return raw_url
+        if url.startswith(f"{base}/t/u/") or url.startswith(f"{base}/t/c/"):
+            return raw_url
         token = _new_token()
         db.add(TrackingToken(send_id=send.id, kind=TokenKind.click, url=url, token=token))
-        return f"{base}/t/c/{token}"
+        return f"{base}/t/c/{token}{trailing}"
 
     return _URL_RE.sub(_replace, body)
 

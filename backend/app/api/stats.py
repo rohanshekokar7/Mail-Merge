@@ -114,7 +114,8 @@ def _parse_iso_date(val: Optional[str], end_of_day: bool = False) -> Optional[da
             return dt
         parsed = datetime.fromisoformat(clean.replace("Z", "+00:00"))
         if parsed.tzinfo is not None:
-            parsed = parsed.astimezone().replace(tzinfo=None)
+            from datetime import timezone
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
         return parsed
     except Exception:
         return None

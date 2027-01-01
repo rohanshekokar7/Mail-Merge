@@ -26,7 +26,7 @@ from .logging_setup import (
 configure_logging()
 logger = logging.getLogger("app")
 
-from .config import settings
+from .config import settings, validate_security_config
 from .db import Base, engine, SessionLocal
 from .migrations import apply_migrations
 from .seed import seed_templates
@@ -35,7 +35,7 @@ from .campaigns.scheduler import build_scheduler
 from .campaigns.window import window_status
 
 from .api import admin as admin_api
-from .auth_utils import seed_default_admin_if_empty
+from .auth_utils import get_current_admin, seed_default_admin_if_empty
 from .api import contacts as contacts_api
 from .api import templates as templates_api
 from .api import campaigns as campaigns_api
@@ -49,7 +49,7 @@ from .api import search as search_api
 from .gmail.auth import connection_ok
 from .cache import cache_status
 from .task_queue import queue_status, shutdown_task_executor
-from .settings_store import record_detected_public_base_url, resolve_email_creds
+from .settings_store import resolve_email_creds
 from .db import get_db
 from fastapi import Depends
 from sqlalchemy.orm import Session
@@ -57,6 +57,7 @@ from sqlalchemy.orm import Session
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_security_config(settings)
     os.makedirs("data", exist_ok=True)
     Base.metadata.create_all(bind=engine)
     apply_migrations(engine)
@@ -79,27 +80,44 @@ async def lifespan(app: FastAPI):
                 scheduler.shutdown(wait=False)
             except Exception:
                 pass
-        shutdown_task_executor(wait=False)
+        shutdown_task_executor(wait=True)
 
 
 app = FastAPI(title="dripbox", lifespan=lifespan)
 
-allowed_origins = {"http://localhost:5173", settings.BASE_URL.rstrip("/")}
-extra_origins = os.getenv("ALLOWED_ORIGINS") or os.getenv("FRONTEND_URL") or ""
+allowed_origins = {settings.BASE_URL.rstrip("/")}
+if settings.ENVIRONMENT.lower() != "production":
+    allowed_origins.add("http://localhost:5173")
+extra_origins = (
+    settings.ALLOWED_ORIGINS
+    or settings.FRONTEND_URL
+    or os.getenv("ALLOWED_ORIGINS")
+    or os.getenv("FRONTEND_URL")
+    or ""
+)
 for origin in extra_origins.split(","):
     clean = origin.strip().rstrip("/")
-    if clean:
+    if clean.startswith(("http://", "https://")):
         allowed_origins.add(clean)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(allowed_origins),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Requested-With"],
 )
 
 
-PUBLIC_PREFIXES = ("/t/o/", "/t/of/", "/t/c/", "/t/u/", "/api/health")
+PUBLIC_PREFIXES = ("/t/o/", "/t/of/", "/t/c/", "/t/u/")
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 @app.middleware("http")
@@ -109,7 +127,7 @@ async def basic_auth_gate(request: Request, call_next):
     if not user or not pwd:
         return await call_next(request)
     path = request.url.path
-    if any(path.startswith(p) for p in PUBLIC_PREFIXES):
+    if path == "/api/health" or any(path.startswith(p) for p in PUBLIC_PREFIXES):
         return await call_next(request)
     header = request.headers.get("authorization", "")
     if header.startswith("Basic "):
@@ -127,25 +145,36 @@ async def basic_auth_gate(request: Request, call_next):
     )
 
 
+_SKIP_BODY_LOG_PREFIXES = ("/api/auth/", "/api/settings", "/api/mail-merge/parse", "/api/admin/users/import")
+_MAX_BODY_LOG_BYTES = 64 * 1024
+
+
 @app.middleware("http")
 async def request_logging(request: Request, call_next):
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-    if host:
-        record_detected_public_base_url(proto, host)
     rid = uuid.uuid4().hex[:8]
     start = time.time()
     body_preview = ""
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+    path = request.url.path
+    cl_raw = request.headers.get("content-length")
+    try:
+        cl = int(cl_raw) if cl_raw else 0
+    except ValueError:
+        cl = 0
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and not any(path.startswith(p) for p in _SKIP_BODY_LOG_PREFIXES)
+        and "multipart/form-data" not in (request.headers.get("content-type") or "").lower()
+        and 0 <= cl <= _MAX_BODY_LOG_BYTES
+    ):
         raw = await request.body()
 
         async def receive():
             return {"type": "http.request", "body": raw, "more_body": False}
 
         request._receive = receive  # type: ignore[attr-defined]
-        body_preview = format_request_body_for_log(raw, path=request.url.path)
+        body_preview = format_request_body_for_log(raw, path=path)
     logger.info(
-        "REQ %s %s %s body=%s", rid, request.method, request.url.path, body_preview or "-"
+        "REQ %s %s %s body=%s", rid, request.method, path, body_preview or "-"
     )
     try:
         response = await call_next(request)
@@ -154,7 +183,7 @@ async def request_logging(request: Request, call_next):
         raise
     duration_ms = int((time.time() - start) * 1000)
     logger.info(
-        "RES %s %s %s %d %dms", rid, request.method, request.url.path, response.status_code, duration_ms
+        "RES %s %s %s %d %dms", rid, request.method, path, response.status_code, duration_ms
     )
     return response
 
@@ -192,7 +221,7 @@ def health():
 
 
 @app.get("/api/health/infra")
-def health_infra():
+def health_infra(_admin=Depends(get_current_admin)):
     return {
         "ok": True,
         "cache": cache_status(),
@@ -201,12 +230,12 @@ def health_infra():
 
 
 @app.get("/api/health/window")
-def health_window():
+def health_window(_admin=Depends(get_current_admin)):
     return window_status()
 
 
 @app.get("/api/health/email")
-def health_email(db: Session = Depends(get_db)):
+def health_email(_admin=Depends(get_current_admin), db: Session = Depends(get_db)):
     smtp_ok, imap_ok, error = connection_ok(db)
     creds = resolve_email_creds(db)
     return {
@@ -232,6 +261,8 @@ app.include_router(search_api.router)
 
 class SPAStaticFiles(StaticFiles):
     async def get_response(self, path, scope):
+        if path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:

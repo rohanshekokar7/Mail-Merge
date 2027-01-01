@@ -1,4 +1,5 @@
 import React, { useRef, useEffect, useCallback, useState } from 'react';
+import { isSafeExternalUrl, sanitizeHtml } from '../utils/sanitize';
 
 export interface GmailComposerProps {
   value: string;
@@ -353,7 +354,7 @@ export default function GmailComposer({
         el.removeAttribute('class');
       });
       cleanDomFragment(temp);
-      const safeHtml = toEditorHtml(toCleanHtml(temp.innerHTML));
+      const safeHtml = sanitizeHtml(toEditorHtml(toCleanHtml(temp.innerHTML)));
       document.execCommand('insertHTML', false, safeHtml);
       handleInput();
     }
@@ -362,6 +363,10 @@ export default function GmailComposer({
   const handleLink = () => {
     const url = window.prompt('Enter link URL (e.g. https://example.com):', 'https://');
     if (url && url.trim() && url !== 'https://') {
+      if (!isSafeExternalUrl(url.trim(), true)) {
+        window.alert('Only http://, https://, or mailto: links are allowed.');
+        return;
+      }
       exec('createLink', url.trim());
     }
   };

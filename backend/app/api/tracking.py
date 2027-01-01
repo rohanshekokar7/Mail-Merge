@@ -119,6 +119,10 @@ def click_redirect(token: str, u: Optional[str] = Query(None), db: Session = Dep
     if original_url is None:
         return Response(content="Invalid link", status_code=400)
 
+    from ..html_sanitize import is_safe_http_url
+    if not is_safe_http_url(original_url, allow_mailto=False):
+        return Response(content="Unsafe redirect URL", status_code=400)
+
     if tt:
         send = db.get(ScheduledSend, tt.send_id)
         if send:
@@ -259,8 +263,7 @@ async def rfc8058_one_click_unsubscribe(
     Apple Mail (requiring zero cookies/CSRF/interaction) and form POSTs from the
     browser confirmation page.
     """
-    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    client_ip = fwd or (request.client.host if request.client else "remote")
+    client_ip = request.client.host if request.client else "remote"
     allowed, _, retry_after = rate_limit_allow(f"unsub:{client_ip}", limit=120, window_seconds=60)
     if not allowed:
         return JSONResponse(
@@ -312,7 +315,14 @@ async def rfc8058_one_click_unsubscribe(
 
     accept = (request.headers.get("accept") or "").lower()
     content_type = (request.headers.get("content-type") or "").lower()
-    raw_body = (await request.body()).decode("utf-8", errors="ignore")
+    cl_raw = request.headers.get("content-length")
+    try:
+        cl_val = int(cl_raw) if cl_raw else 0
+    except ValueError:
+        cl_val = 0
+    raw_body = ""
+    if cl_val <= 16384:
+        raw_body = (await request.body())[:16384].decode("utf-8", errors="ignore")
     is_automated_rfc8058 = (
         "list-unsubscribe=one-click" in raw_body.lower()
         and "text/html" not in accept

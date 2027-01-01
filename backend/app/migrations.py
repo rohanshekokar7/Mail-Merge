@@ -46,11 +46,28 @@ _ADDITIVE: list[tuple[str, str, str]] = [
     ("users", "designation", "VARCHAR(64) NOT NULL DEFAULT 'associate_manager'"),
     ("users", "portfolio", "VARCHAR(128)"),
     ("templates", "created_by_user_id", "INTEGER"),
+    ("users", "email_verified", "BOOLEAN NOT NULL DEFAULT 1"),
+    ("users", "token_version", "INTEGER NOT NULL DEFAULT 0"),
+    ("scheduled_sends", "claimed_at", "TIMESTAMP"),
+    ("scheduled_sends", "attempt_token", "VARCHAR(64)"),
+    ("scheduled_sends", "gmail_api_id", "VARCHAR(128)"),
 ]
+
+
+def _dialect_coldef(coldef: str, dialect_name: str) -> str:
+    if dialect_name == "postgresql":
+        return (
+            coldef
+            .replace("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT FALSE")
+            .replace("BOOLEAN NOT NULL DEFAULT 1", "BOOLEAN NOT NULL DEFAULT TRUE")
+            .replace("DATETIME", "TIMESTAMP")
+        )
+    return coldef
 
 
 def apply_migrations(engine: Engine) -> None:
     insp = inspect(engine)
+    dialect_name = engine.dialect.name
     with engine.begin() as conn:
         for table, column, coldef in _ADDITIVE:
             if not insp.has_table(table):
@@ -58,8 +75,28 @@ def apply_migrations(engine: Engine) -> None:
             cols = {c["name"] for c in insp.get_columns(table)}
             if column in cols:
                 continue
-            logger.info("migrations: ALTER %s ADD %s %s", table, column, coldef)
-            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {coldef}"))
+            ddl_def = _dialect_coldef(coldef, dialect_name)
+            logger.info("migrations: ALTER %s ADD %s %s", table, column, ddl_def)
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_def}"))
+
+        # Create helpful missing indexes idempotently
+        _INDEX_DDL = [
+            "CREATE INDEX IF NOT EXISTS ix_scheduled_sends_status_send_at ON scheduled_sends (status, send_at)",
+            "CREATE INDEX IF NOT EXISTS ix_scheduled_sends_enrollment_id ON scheduled_sends (enrollment_id)",
+            "CREATE INDEX IF NOT EXISTS ix_scheduled_sends_gmail_api_id ON scheduled_sends (gmail_api_id)",
+            "CREATE INDEX IF NOT EXISTS ix_enrollments_campaign_id ON enrollments (campaign_id)",
+            "CREATE INDEX IF NOT EXISTS ix_enrollments_contact_id ON enrollments (contact_id)",
+            "CREATE INDEX IF NOT EXISTS ix_events_contact_id ON events (contact_id)",
+            "CREATE INDEX IF NOT EXISTS ix_events_send_id_type ON events (send_id, type)",
+            "CREATE INDEX IF NOT EXISTS ix_tracking_tokens_send_id ON tracking_tokens (send_id)",
+            "CREATE INDEX IF NOT EXISTS ix_campaigns_user_id ON campaigns (user_id)",
+            "CREATE INDEX IF NOT EXISTS ix_contacts_user_id ON contacts (user_id)",
+        ]
+        for idx_sql in _INDEX_DDL:
+            try:
+                conn.execute(text(idx_sql))
+            except Exception as exc:
+                logger.debug("migrations: skipping index (%s): %s", idx_sql, exc)
 
         # One-shot: collapse legacy ContactStage values stored on enrollments.stage
         # into the new RecipientStage enum (pending/sent/opened/replied).

@@ -5,6 +5,7 @@ import {
   getMyMaturity,
   getMyProfile,
   sendTestEmail,
+  startGoogleLink,
   testEmailConnection,
   updateMyProfile,
 } from '../api';
@@ -111,11 +112,10 @@ export default function Settings() {
     }
   }, [user]);
 
-  // Handle Google OAuth return directly on /settings
+  // Handle Google OAuth return directly on /settings (cookie-backed, no JWT in URL)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const googleConnected = params.get('google_connected');
-    const googleToken = params.get('google_token');
     const googleError = params.get('google_error');
 
     if (googleError) {
@@ -124,26 +124,24 @@ export default function Settings() {
       return;
     }
 
-    if (googleConnected || googleToken) {
-      if (googleToken) {
-        localStorage.setItem('auth_token', googleToken);
-        getMyProfile()
-          .then((profile) => {
-            login(googleToken, profile);
-            queryClient.invalidateQueries({ queryKey: ['email-status'] });
-            queryClient.invalidateQueries({ queryKey: ['account-maturity'] });
-          })
-          .catch(() => {
-            // ignore profile refresh failure
-          });
-      } else {
-        queryClient.invalidateQueries({ queryKey: ['email-status'] });
-      }
-      setOauthBanner({
-        kind: 'ok',
-        text: 'Google account connected! Gmail API sending, inbox reply detection, and Live 2-Way Google Sheets Sync are now active.',
-      });
+    if (googleConnected) {
       window.history.replaceState({}, document.title, window.location.pathname);
+      getMyProfile()
+        .then((profile) => {
+          login(null, profile);
+          queryClient.invalidateQueries({ queryKey: ['email-status'] });
+          queryClient.invalidateQueries({ queryKey: ['account-maturity'] });
+          setOauthBanner({
+            kind: 'ok',
+            text: 'Google account connected! Gmail API sending, inbox reply detection, and Live 2-Way Google Sheets Sync are now active.',
+          });
+        })
+        .catch(() => {
+          setOauthBanner({
+            kind: 'err',
+            text: 'Google connected, but failed to refresh your profile. Please reload the page.',
+          });
+        });
     }
   }, [login, queryClient]);
 
@@ -206,6 +204,10 @@ export default function Settings() {
     if (defaultSigId === id) {
       setDefaultSigId('');
       localStorage.removeItem('mailmerge_default_signature_id');
+    }
+    if (replySigId === id) {
+      setReplySigId('');
+      localStorage.removeItem('mailmerge_reply_signature_id');
     }
     if (selectedSigId === id) {
       if (next[0]) {
@@ -332,12 +334,16 @@ export default function Settings() {
     },
   });
 
-  const handleConnectGoogle = () => {
-    const apiBase = import.meta.env.VITE_API_BASE || '';
-    const oauthBase = window.location.hostname === 'localhost' ? apiBase : '';
-    const origin = encodeURIComponent(window.location.origin);
-    const tok = encodeURIComponent(localStorage.getItem('auth_token') || '');
-    window.location.href = `${oauthBase}/api/auth/google/login?frontend_origin=${origin}&return_path=%2Fsettings&auth_token=${tok}`;
+  const handleConnectGoogle = async () => {
+    try {
+      const res = await startGoogleLink(window.location.origin, '/settings');
+      window.location.href = res.auth_url;
+    } catch (err: any) {
+      setOauthBanner({
+        kind: 'err',
+        text: err?.response?.data?.detail || 'Failed to start Google OAuth connection.',
+      });
+    }
   };
 
   const credBusy = saveCreds.isPending || testConn.isPending || sendTest.isPending;

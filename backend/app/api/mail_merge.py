@@ -63,7 +63,11 @@ from ..tracking.unsubscribe import build_unsubscribe_url
 
 logger = logging.getLogger("app")
 
-router = APIRouter(prefix="/api/mail-merge", tags=["mail-merge"])
+router = APIRouter(
+    prefix="/api/mail-merge",
+    tags=["mail-merge"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 def _string_env(autoescape: bool = False) -> Environment:
@@ -344,18 +348,37 @@ def _col_letters_to_index(cell_ref: str) -> int:
     return max(0, idx - 1)
 
 
+_MAX_XLSX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
+
+
+def _read_zip_entry_bounded(zf: zipfile.ZipFile, name: str, remaining: list[int]) -> bytes:
+    info = zf.getinfo(name)
+    if info.file_size > _MAX_XLSX_UNCOMPRESSED_BYTES or info.file_size > remaining[0]:
+        raise HTTPException(413, "Excel (.xlsx) expanded content exceeds safe 32 MB limit.")
+    with zf.open(info, "r") as fh:
+        data = fh.read(remaining[0] + 1)
+    if len(data) > remaining[0]:
+        raise HTTPException(413, "Excel (.xlsx) expanded content exceeds safe 32 MB limit.")
+    remaining[0] -= len(data)
+    return data
+
+
 def _parse_xlsx_bytes_to_rows(raw_bytes: bytes) -> list[list[str]]:
-    """Parse an Excel .xlsx workbook into a 2D list of string cells using Python stdlib zipfile + XML."""
+    """Parse an Excel .xlsx workbook into a 2D list of string cells with zip-bomb protection."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
     except Exception as exc:
         raise HTTPException(400, f"Invalid Excel (.xlsx) file: {exc}") from exc
 
+    remaining = [_MAX_XLSX_UNCOMPRESSED_BYTES]
     with zf:
         names = set(zf.namelist())
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_bytes = _read_zip_entry_bounded(zf, "xl/sharedStrings.xml", remaining)
+            if b"<!ENTITY" in ss_bytes or b"<!DOCTYPE" in ss_bytes:
+                raise HTTPException(400, "Unsafe XML entities in Excel file.")
+            ss_root = ET.fromstring(ss_bytes)
             for si in ss_root.iter():
                 if si.tag.endswith("}si") or si.tag == "si":
                     parts: list[str] = []
@@ -372,7 +395,10 @@ def _parse_xlsx_bytes_to_rows(raw_bytes: bytes) -> list[list[str]]:
             raise HTTPException(400, "No worksheets found inside the Excel (.xlsx) file.")
 
         for sp in sheet_paths:
-            ws_root = ET.fromstring(zf.read(sp))
+            sp_bytes = _read_zip_entry_bounded(zf, sp, remaining)
+            if b"<!ENTITY" in sp_bytes or b"<!DOCTYPE" in sp_bytes:
+                raise HTTPException(400, "Unsafe XML entities in Excel worksheet.")
+            ws_root = ET.fromstring(sp_bytes)
             rows_out: list[list[str]] = []
             for row_el in ws_root.iter():
                 if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
@@ -694,7 +720,7 @@ def _parse_sheet_csv_rows(csv_text: str, sheet_title: str) -> dict[str, Any]:
 
 class ParseTabularFilePayload(BaseModel):
     filename: str
-    content_b64: str
+    content_b64: str = Field(max_length=21_000_000)
 
 
 @router.post("/parse-file")
@@ -704,6 +730,8 @@ def parse_tabular_file_endpoint(
 ):
     """Parse an uploaded .csv, .tsv, or .xlsx Excel file with multi-email cell and multi-email column expansion."""
     fname = (payload.filename or "Uploaded_Contacts.csv").strip()
+    if len(payload.content_b64) > 21_000_000:
+        raise HTTPException(413, "Uploaded file exceeds the 15 MB limit.")
     try:
         raw_bytes = base64.b64decode(payload.content_b64, validate=False)
     except Exception as exc:
@@ -717,11 +745,30 @@ def parse_tabular_file_endpoint(
         grid = _parse_xlsx_bytes_to_rows(raw_bytes)
         return _parse_tabular_grid(grid, fname)
 
+    if b"\x00" in raw_bytes[:4096]:
+        raise HTTPException(400, "Unsupported binary file format. Please upload CSV, TSV, or XLSX.")
     try:
         text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
-        text = raw_bytes.decode("latin-1", errors="replace")
+        text = raw_bytes.decode("cp1252", errors="replace")
     return _parse_sheet_csv_rows(text, fname)
+
+
+class _SafeGoogleRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from urllib.parse import urlparse
+        parsed = urlparse(newurl)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not (
+            host == "docs.google.com"
+            or host.endswith(".googleusercontent.com")
+            or host == "accounts.google.com"
+        ):
+            raise urllib.error.HTTPError(newurl, 403, f"Blocked redirect to untrusted host: {host}", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_GOOGLE_SHEET_OPENER = urllib.request.build_opener(_SafeGoogleRedirectHandler())
 
 
 class GoogleSheetFetchPayload(BaseModel):
@@ -748,7 +795,7 @@ def fetch_google_sheet_endpoint(payload: GoogleSheetFetchPayload):
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with _GOOGLE_SHEET_OPENER.open(req, timeout=15) as resp:
                 content_type = (resp.headers.get("Content-Type") or "").lower()
                 final_url = (resp.geturl() or "").lower()
                 raw_data = resp.read(10 * 1024 * 1024 + 1)
@@ -1173,11 +1220,16 @@ def execute_mail_merge(
                 )
             )
 
+    seen_exec_emails: set[str] = set()
     for r in expanded_recipient_items:
         clean_email = r.email.strip().lower()
         if not clean_email or "@" not in clean_email:
             skipped_count += 1
             continue
+        if clean_email in seen_exec_emails:
+            skipped_count += 1
+            continue
+        seen_exec_emails.add(clean_email)
 
         if payload.filter_invalid:
             ver = verify_single_email(clean_email)
@@ -1805,7 +1857,8 @@ def send_inbox_quick_reply(
     if not to_addr or "@" not in to_addr:
         raise HTTPException(400, "Recipient email address is missing")
 
-    base_subj = (
+    from ..html_sanitize import strip_header_controls
+    base_subj = strip_header_controls(
         (payload.subject or "").strip()
         or (ev_data.get("subject") or "").strip()
         or (anchor_send.sent_subject if anchor_send and anchor_send.sent_subject else "")
@@ -1827,14 +1880,15 @@ def send_inbox_quick_reply(
         anchor_send.gmail_thread_id if anchor_send else None
     )
 
+    from ..html_sanitize import sanitize_email_html
     raw_body = payload.body.strip()
     fmt = (payload.format or "html").lower()
     if fmt == "html" and "<" not in raw_body:
         html_body = _plain_to_clean_html(raw_body)
         plain_text = raw_body
     elif fmt == "html":
-        html_body = raw_body
-        plain_text = _plain_body_snippet(raw_body, max_len=20000)
+        html_body = sanitize_email_html(raw_body)
+        plain_text = _plain_body_snippet(html_body, max_len=20000)
     else:
         html_body = ""
         plain_text = raw_body

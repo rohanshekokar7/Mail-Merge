@@ -507,6 +507,7 @@ export default function Templates() {
                 ) : (
                   <iframe
                     title="template-preview"
+                    sandbox=""
                     srcDoc={preview.html}
                     className="w-full flex-1 min-h-[340px] border-0"
                   />

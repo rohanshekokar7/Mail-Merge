@@ -51,17 +51,37 @@ const baseURL = import.meta.env.VITE_API_BASE || '';
 
 export const http = axios.create({
   baseURL,
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 });
 
-// Attach Authorization bearer token from localStorage if present
-http.interceptors.request.use((config) => {
-  const token = localStorage.getItem('auth_token');
-  if (token && config.headers) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
-});
+// Handle expired/revoked sessions cleanly across the app
+http.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const reqUrl: string = error?.config?.url || '';
+    const isAuthAttempt = reqUrl.includes('/api/auth/login') || reqUrl.includes('/api/auth/register');
+    if (status === 401 && !isAuthAttempt) {
+      localStorage.removeItem('auth_token');
+      localStorage.removeItem('auth_user');
+      if (window.location.pathname !== '/login') {
+        window.location.assign('/login');
+      }
+    }
+    return Promise.reject(error);
+  },
+);
+
+export const startGoogleLink = (frontendOrigin: string, returnPath = '/settings') =>
+  http
+    .post<{ auth_url: string }>('/api/auth/google/link-start', {
+      frontend_origin: frontendOrigin,
+      return_path: returnPath,
+    })
+    .then((r) => r.data);
+
+export const logoutApi = () => http.post<{ ok: boolean }>('/api/auth/logout').then((r) => r.data);
 
 // Health
 export const getHealth = () => http.get('/api/health').then((r) => r.data);
@@ -584,7 +604,20 @@ export const updateAdminUser = (
     custom_daily_limit?: number;
     reset_daily_limit?: boolean;
   },
-) => http.patch<User>(`/api/admin/users/${userId}`, body).then((r) => r.data);
+) =>
+  http
+    .patch<{
+      ok: boolean;
+      user_id: number;
+      email: string;
+      role: string;
+      is_active: boolean;
+      daily_limit: number;
+      normal_daily_limit: number;
+      custom_daily_limit: number | null;
+      is_custom_limit: boolean;
+    }>(`/api/admin/users/${userId}`, body)
+    .then((r) => r.data);
 
 export const setAdminUserDailyLimit = (
   userId: number,
@@ -602,7 +635,7 @@ export const setAdminUserDailyLimit = (
     .then((r) => r.data);
 
 export const deleteAdminUser = (userId: number) =>
-  http.delete<{ ok: boolean; deleted_id: number }>(`/api/admin/users/${userId}`).then((r) => r.data);
+  http.delete<{ ok: boolean; deleted_user_id: number }>(`/api/admin/users/${userId}`).then((r) => r.data);
 
 export const listAllMailMerges = (
   params:

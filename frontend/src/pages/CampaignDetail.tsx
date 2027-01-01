@@ -22,6 +22,7 @@ import Spinner from '../components/Spinner';
 import type { CampaignDetail as CampaignDetailType, CampaignStep, RecipientStage, Stage } from '../types';
 import { RECIPIENT_STAGES, STAGES } from '../types';
 import { formatDateTime } from '../utils/date';
+import { isSafeExternalUrl, sanitizeCsvCell } from '../utils/sanitize';
 
 function pct(v: number) {
   return `${(v * 100).toFixed(1)}%`;
@@ -164,7 +165,7 @@ function RecipientsSection({ campaignId }: { campaignId: number }) {
   const exportRecipientsCsv = () => {
     if (!filtered.length) return;
     const headers = ['Email', 'Name', 'Status', 'Sent', 'Seen', 'Clicked', 'Replied', 'Next Send'];
-    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const esc = (v: unknown) => `"${sanitizeCsvCell(v).replace(/"/g, '""')}"`;
     const rows = filtered.map((r) =>
       [
         r.contact_email,
@@ -647,7 +648,7 @@ export default function CampaignDetail() {
     queryKey: ['campaign', campaignId],
     queryFn: () => getCampaign(campaignId),
     enabled: Number.isFinite(campaignId),
-    refetchInterval: 15000,
+    refetchInterval: (query) => (query.state.data?.status === 'draft' ? false : 15000),
   });
 
   const { data: stats } = useQuery({
@@ -853,7 +854,15 @@ export default function CampaignDetail() {
               </button>
             )}
           </div>
-          {batchMsg && <span className="text-[11px] text-emerald-700 font-medium">{batchMsg}</span>}
+          {batchMsg && (
+            <span
+              className={`text-[11px] font-medium ${
+                /^failed|error/i.test(batchMsg) ? 'text-rose-700' : 'text-emerald-700'
+              }`}
+            >
+              {batchMsg}
+            </span>
+          )}
         </div>
       </div>
 
@@ -917,14 +926,16 @@ export default function CampaignDetail() {
             >
               {syncSheetMut.isPending ? 'Syncing...' : 'Sync Sheet Now'}
             </button>
-            <a
-              href={campaign.sheet_url}
-              target="_blank"
-              rel="noreferrer"
-              className="px-3 py-1.5 rounded-lg bg-white border border-emerald-200 hover:bg-emerald-50 text-emerald-900 text-xs font-semibold"
-            >
-              Open Sheet
-            </a>
+            {isSafeExternalUrl(campaign.sheet_url) && (
+              <a
+                href={campaign.sheet_url!}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-white border border-emerald-200 hover:bg-emerald-50 text-emerald-900 text-xs font-semibold"
+              >
+                Open Sheet
+              </a>
+            )}
           </div>
         </div>
       )}

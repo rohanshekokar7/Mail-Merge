@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { escapeHtml, sanitizeHtml } from '../utils/sanitize';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -422,6 +423,7 @@ export default function MailMerge() {
 
   // Sending, Schedule Send & Toast State
   const [isSending, setIsSending] = useState(false);
+  const sendingRef = useRef(false);
   const [toast, setToast] = useState<{
     message: string;
     type: 'info' | 'success' | 'error';
@@ -534,7 +536,7 @@ export default function MailMerge() {
           const replySig = list.find((s) => s.id === replySigId);
           if (replySig && !hasSignatureBlock(outboundReplyHtml)) {
             outboundReplyHtml = attachSignatureBlock(
-              `<p>${outboundReplyHtml.replace(/\n/g, '<br/>')}</p>`,
+              `<p>${escapeHtml(outboundReplyHtml).replace(/\n/g, '<br/>')}</p>`,
               replySig,
             );
           }
@@ -1580,10 +1582,10 @@ export default function MailMerge() {
 
   const loadSampleDataset = () => {
     const sampleCSV = `Email,Name,Company Name,POC
-shekokarrohan2007@gmail.com,LEAP India,LEAP India,Yashashree Borges
-shekokarrohan25@kgpian.iitkgp.ac.in,Flipkart,Flipkart,Ansh
-shekokarrohan6789@gmail.com,Amazon,Amazon,Shivam Makode
-rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
+alice@example.com,Alice Johnson,Acme Labs,Alice Johnson
+bob@example.com,Bob Patel,Northstar Ventures,Bob Patel
+carol@example.org,Carol Rivera,Meridian Tech,Carol Rivera
+david@example.org,David Kim,Atlas Robotics,David Kim`;
     parseCSVContent(sampleCSV, 'Sample_Contacts.csv');
   };
 
@@ -1770,6 +1772,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
   };
 
   const handleSend = async () => {
+    if (sendingRef.current) return;
     if (recipients.length === 0) {
       showToastMessage('Please import recipients via CSV or Google Sheet first.', 'error');
       return;
@@ -1783,7 +1786,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       return;
     }
 
+    sendingRef.current = true;
     setIsSending(true);
+    latestDraftPayloadRef.current = null;
     showToastMessage(`Dispatching mail merge to ${recipients.length} recipients...`, 'info');
 
     try {
@@ -1836,6 +1841,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
       queryClient.invalidateQueries({ queryKey: ['mail-merge-drafts'] });
       queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      sendingRef.current = false;
       setIsSending(false);
       setIsComposeOpen(false);
       prepareFreshDraftSession();
@@ -1856,6 +1862,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
             : `Safe Sending active: dispatching ${imm} emails with 5-12s human-like pacing.`;
       showToastMessage(toastMsg, 'success', 8000);
     } catch (err: any) {
+      sendingRef.current = false;
       setIsSending(false);
       const msg = err.response?.data?.detail || err.message || 'Failed to dispatch email';
       showToastMessage(`Error sending mail merge: ${msg}`, 'error');
@@ -1863,6 +1870,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
   };
 
   const handleScheduleSend = async () => {
+    if (sendingRef.current) return;
     if (recipients.length === 0) {
       showToastMessage('Please import recipients via CSV or Google Sheet first.', 'error');
       return;
@@ -1880,7 +1888,9 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       return;
     }
 
+    sendingRef.current = true;
     setIsSending(true);
+    latestDraftPayloadRef.current = null;
     try {
       await saveChainRef.current;
       const originatingDraftId = draftIdRef.current;
@@ -1931,6 +1941,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
       queryClient.invalidateQueries({ queryKey: ['campaigns'] });
       queryClient.invalidateQueries({ queryKey: ['mail-merge-drafts'] });
       queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      sendingRef.current = false;
       setIsSending(false);
       setShowScheduleModal(false);
       setIsComposeOpen(false);
@@ -1943,6 +1954,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
         6500,
       );
     } catch (err: any) {
+      sendingRef.current = false;
       setIsSending(false);
       const msg = err.response?.data?.detail || err.message || 'Failed to schedule email';
       showToastMessage(`Error scheduling mail merge: ${msg}`, 'error');
@@ -4454,7 +4466,7 @@ rohan07.iitkgp@gmail.com,Meesho,Meesho,Aakriti Dua`;
                             <div
                               className="prose prose-sm max-w-none text-xs text-slate-800 bg-slate-50/60 border border-slate-100 rounded-lg p-3 max-h-72 overflow-y-auto"
                               dangerouslySetInnerHTML={{
-                                __html: livePreview?.body || body,
+                                __html: sanitizeHtml(livePreview?.body || body),
                               }}
                             />
                           </div>

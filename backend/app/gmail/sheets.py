@@ -279,15 +279,12 @@ def _compute_campaign_contact_statuses(
 
 
 def _resolve_oauth_refresh_token(db: Session, campaign: Campaign) -> Optional[str]:
+    """Strictly use ONLY the campaign owner's Google OAuth refresh token (no cross-tenant fallback)."""
+    from ..crypto import decrypt_secret
+
     if campaign.user and campaign.user.google_refresh_token:
-        return campaign.user.google_refresh_token
-    fallback_user = db.scalar(
-        select(User)
-        .where(User.google_refresh_token.isnot(None), User.is_active == True)  # noqa: E712
-        .order_by(User.id.asc())
-        .limit(1)
-    )
-    return fallback_user.google_refresh_token if fallback_user else None
+        return decrypt_secret(campaign.user.google_refresh_token)
+    return None
 
 
 def sync_campaign_to_google_sheet(

@@ -52,7 +52,7 @@ def create_contact(
     if existing:
         if can_user_access_contact(db, existing, current_user):
             raise HTTPException(409, "contact already exists")
-        if existing.user_id is None:
+        if existing.user_id is None and current_user.role == UserRole.admin:
             existing.user_id = current_user.id
             db.commit()
             db.refresh(existing)
@@ -79,8 +79,8 @@ def list_contacts(
     source: Optional[str] = None,
     not_enrolled_in: Optional[int] = None,
     page: int = Query(1, ge=1),
-    limit: int = Query(50, le=1000),
-    offset: Optional[int] = None,
+    limit: int = Query(50, ge=1, le=1000),
+    offset: Optional[int] = Query(None, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -96,6 +96,8 @@ def list_contacts(
         like = f"%{search}%"
         filters.append(or_(Contact.email.ilike(like), Contact.name.ilike(like)))
     if not_enrolled_in is not None:
+        from ..auth_utils import require_campaign_access
+        require_campaign_access(db.get(Campaign, not_enrolled_in), current_user)
         already = select(Enrollment.contact_id).where(
             Enrollment.campaign_id == not_enrolled_in
         )
@@ -177,7 +179,10 @@ def delete_contact(
         other_enr = db.scalar(
             select(Enrollment.id)
             .join(Campaign, Enrollment.campaign_id == Campaign.id)
-            .where(Enrollment.contact_id == c.id, Campaign.user_id != current_user.id)
+            .where(
+                Enrollment.contact_id == c.id,
+                or_(Campaign.user_id != current_user.id, Campaign.user_id.is_(None)),
+            )
             .limit(1)
         )
         if other_enr is not None:
@@ -197,6 +202,12 @@ def create_event(
     c = db.get(Contact, contact_id)
     if not c or not can_user_access_contact(db, c, current_user):
         raise HTTPException(404, "contact not found")
+    if payload.send_id is not None:
+        from ..auth_utils import require_campaign_access
+        s = db.get(ScheduledSend, payload.send_id)
+        if not s or not s.enrollment or s.enrollment.contact_id != contact_id:
+            raise HTTPException(400, "send_id does not belong to this contact")
+        require_campaign_access(s.enrollment.campaign, current_user)
     ev = Event(
         contact_id=contact_id,
         send_id=payload.send_id,
@@ -204,8 +215,12 @@ def create_event(
         data=payload.data,
     )
     db.add(ev)
+    if payload.type == EventType.unsubscribed:
+        c.unsubscribed = True
     db.commit()
     db.refresh(ev)
+    from ..cache import invalidate_analytics_cache
+    invalidate_analytics_cache()
     return ev
 
 

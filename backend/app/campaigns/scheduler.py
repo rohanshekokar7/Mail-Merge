@@ -261,13 +261,23 @@ def tick_send_queue(now_override: datetime | None = None) -> None:
         end_today_utc = end_of_local_day_utc(db, now_utc=now)
         tomorrow_window_seed = end_today_utc + timedelta(minutes=1)
 
-        # Fetch due pending sends, prioritizing Follow-Ups (CampaignStep.order >= 1) ahead
-        # of remaining Step-1 cold sends so Day-1 recipients ALWAYS receive their Day-4
-        # follow-up on Day 4 even while a 600-recipient campaign is still mid-flight.
+        # Only fetch active campaigns, active enrollments, and subscribed contacts so pausing
+        # a campaign never permanently skips due sends or starves other active campaigns.
+        stale_claim_cutoff = now - timedelta(minutes=5)
         candidates = db.scalars(
             select(ScheduledSend)
             .join(CampaignStep, ScheduledSend.step_id == CampaignStep.id)
-            .where(ScheduledSend.send_at <= now, ScheduledSend.status == SendStatus.pending)
+            .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .join(Campaign, Enrollment.campaign_id == Campaign.id)
+            .join(Contact, Enrollment.contact_id == Contact.id)
+            .where(
+                ScheduledSend.send_at <= now,
+                ScheduledSend.status == SendStatus.pending,
+                Campaign.status == CampaignStatus.active,
+                Enrollment.status == EnrollmentStatus.active,
+                Contact.unsubscribed == False,  # noqa: E712
+                (ScheduledSend.claimed_at.is_(None)) | (ScheduledSend.claimed_at < stale_claim_cutoff),
+            )
             .order_by(CampaignStep.order.desc(), ScheduledSend.send_at.asc())
             .limit(max(50, settings.MAX_SENDS_PER_TICK * 10))
         ).all()
@@ -351,10 +361,33 @@ def tick_send_queue(now_override: datetime | None = None) -> None:
         total = len(pending)
 
         for idx, s in enumerate(pending):
-            lock_tok = acquire_distributed_lock(f"send:{s.id}", ttl_seconds=60)
+            if now_override is None and not is_in_window(db=db):
+                break
+            lock_tok = acquire_distributed_lock(f"send:{s.id}", ttl_seconds=150)
             if not lock_tok:
                 continue
+            did_send = False
             try:
+                # Atomic DB claim prevents duplicate sends across processes even if Redis fails
+                from sqlalchemy import update as sa_update
+                import secrets as _sec
+                claim_now = datetime.utcnow()
+                stale_cut = claim_now - timedelta(minutes=5)
+                attempt_tok = _sec.token_hex(12)
+                claim_res = db.execute(
+                    sa_update(ScheduledSend)
+                    .where(
+                        ScheduledSend.id == s.id,
+                        ScheduledSend.status == SendStatus.pending,
+                        (ScheduledSend.claimed_at.is_(None)) | (ScheduledSend.claimed_at < stale_cut),
+                    )
+                    .values(claimed_at=claim_now, attempt_token=attempt_tok)
+                )
+                db.commit()
+                if claim_res.rowcount != 1:
+                    continue
+
+                db.refresh(s)
                 enrollment = s.enrollment
                 contact = enrollment.contact
                 campaign = enrollment.campaign
@@ -422,11 +455,14 @@ def tick_send_queue(now_override: datetime | None = None) -> None:
                     unsubscribe_url=unsub_url,
                     gmail_thread_id=prior_thread_id,
                 )
+                sent_ts = datetime.utcnow()
                 s.gmail_message_id = msg_id
                 s.gmail_thread_id = thread_id
                 s.sent_subject = subject
                 s.status = SendStatus.sent
-                s.sent_at = now
+                s.sent_at = sent_ts
+                s.claimed_at = None
+                did_send = True
 
                 db.add(Event(
                     contact_id=contact.id,
@@ -434,11 +470,18 @@ def tick_send_queue(now_override: datetime | None = None) -> None:
                     type=EventType.sent,
                     data={"gmail_message_id": msg_id, "thread_id": thread_id},
                 ))
-
-                auto_advance_on_event(db, contact, EventType.sent, enrollment=enrollment)
-                enqueue_next_step(db, enrollment, step, anchor_time=s.sent_at)
-
+                # Commit sent status BEFORE downstream auto-advance/enqueue so a follow-up error
+                # never rolls back a delivered email to 'failed' (preventing retry double-sends).
                 db.commit()
+
+                try:
+                    auto_advance_on_event(db, contact, EventType.sent, enrollment=enrollment)
+                    enqueue_next_step(db, enrollment, step, anchor_time=sent_ts)
+                    db.commit()
+                except Exception as post_exc:
+                    db.rollback()
+                    logger.warning("Post-send follow-up error for send_id=%s: %s", s.id, post_exc)
+
                 record_hourly_send_timestamp(
                     campaign.user_id, member_id=f"send:{s.id}"
                 )
@@ -449,8 +492,9 @@ def tick_send_queue(now_override: datetime | None = None) -> None:
             except Exception as e:
                 db.rollback()
                 s2 = db.get(ScheduledSend, s.id)
-                if s2:
+                if s2 and not did_send:
                     s2.status = SendStatus.failed
+                    s2.claimed_at = None
                     s2.error = str(e)[:1000]
                     db.commit()
                     camp2 = s2.enrollment.campaign if s2.enrollment else None
@@ -477,30 +521,44 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
     still apply; the send is marked 'skipped' if any fail.
     Protected by a distributed Redis lock so concurrent workers never double-send.
     """
-    lock_tok = acquire_distributed_lock(f"send:{send_id}", ttl_seconds=60)
+    lock_tok = acquire_distributed_lock(f"send:{send_id}", ttl_seconds=150)
     if not lock_tok:
         s_existing = db.get(ScheduledSend, send_id)
         if s_existing is None:
             raise ValueError("send not found")
         return s_existing
 
+    did_send = False
     try:
+        from sqlalchemy import update as sa_update
+        import secrets as _sec
         s = db.get(ScheduledSend, send_id)
         if s is None:
             raise ValueError("send not found")
         if s.status != SendStatus.pending:
             raise ValueError(f"send is already {s.status.value}")
 
+        claim_now = datetime.utcnow()
+        stale_cut = claim_now - timedelta(minutes=5)
+        attempt_tok = _sec.token_hex(12)
+        claim_res = db.execute(
+            sa_update(ScheduledSend)
+            .where(
+                ScheduledSend.id == send_id,
+                ScheduledSend.status == SendStatus.pending,
+                (ScheduledSend.claimed_at.is_(None)) | (ScheduledSend.claimed_at < stale_cut),
+            )
+            .values(claimed_at=claim_now, attempt_token=attempt_tok)
+        )
+        db.commit()
+        if claim_res.rowcount != 1:
+            return db.get(ScheduledSend, send_id)
+
+        db.refresh(s)
         enrollment = s.enrollment
         contact = enrollment.contact
         campaign = enrollment.campaign
         step = s.step
-
-        if step and step.order > 0:
-            try:
-                poll_replies_if_stale(db, min_interval_seconds=20)
-            except Exception as exc:
-                logger.debug("Pre-followup reply poll check warning: %s", exc)
 
         reasons = []
         if contact.unsubscribed:
@@ -566,11 +624,14 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
                 unsubscribe_url=unsub_url,
                 gmail_thread_id=prior_thread_id,
             )
+            sent_ts = datetime.utcnow()
             s.gmail_message_id = msg_id
             s.gmail_thread_id = thread_id
             s.sent_subject = subject
             s.status = SendStatus.sent
-            s.sent_at = datetime.utcnow()
+            s.sent_at = sent_ts
+            s.claimed_at = None
+            did_send = True
 
             db.add(Event(
                 contact_id=contact.id,
@@ -578,11 +639,16 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
                 type=EventType.sent,
                 data={"gmail_message_id": msg_id, "thread_id": thread_id},
             ))
-
-            auto_advance_on_event(db, contact, EventType.sent, enrollment=enrollment)
-            enqueue_next_step(db, enrollment, step, anchor_time=s.sent_at)
-
             db.commit()
+
+            try:
+                auto_advance_on_event(db, contact, EventType.sent, enrollment=enrollment)
+                enqueue_next_step(db, enrollment, step, anchor_time=sent_ts)
+                db.commit()
+            except Exception as post_exc:
+                db.rollback()
+                logger.warning("Post-send follow-up error for send_id=%s: %s", send_id, post_exc)
+
             record_hourly_send_timestamp(campaign.user_id, member_id=f"send:{s.id}")
             record_hourly_send_timestamp(None, member_id=f"send:{s.id}")
             invalidate_analytics_cache()
@@ -592,8 +658,9 @@ def send_one_now(db: Session, send_id: int) -> ScheduledSend:
         except Exception as e:
             db.rollback()
             s2 = db.get(ScheduledSend, send_id)
-            if s2:
+            if s2 and not did_send:
                 s2.status = SendStatus.failed
+                s2.claimed_at = None
                 s2.error = str(e)[:1000]
                 db.commit()
                 camp2 = s2.enrollment.campaign if s2.enrollment else None
@@ -622,6 +689,7 @@ def poll_replies_job() -> None:
     try:
         poll_replies(db)
     except Exception:
+        logger.exception("poll_replies_job failed")
         db.rollback()
     finally:
         db.close()

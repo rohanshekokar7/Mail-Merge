@@ -1,3 +1,4 @@
+import { sanitizeCsvCell } from '../utils/sanitize';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -193,7 +194,7 @@ export default function Dashboard() {
       'Unique Replies',
       'Reply Rate (%)',
     ];
-    const escapeCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const escapeCell = (v: unknown) => `"${sanitizeCsvCell(v).replace(/"/g, '""')}"`;
     const rows = refinedCampaigns.map((c) =>
       [
         c.id,

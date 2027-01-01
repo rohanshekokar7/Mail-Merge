@@ -67,7 +67,8 @@ class TokenKind(str, enum.Enum):
 
 
 def utcnow() -> datetime:
-    return datetime.utcnow()
+    from datetime import timezone
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Contact(Base):
@@ -81,7 +82,7 @@ class Contact(Base):
     registered_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     unsubscribed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     source: Mapped[Optional[str]] = mapped_column(String(64))
-    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     enrollments: Mapped[list["Enrollment"]] = relationship(back_populates="contact", cascade="all, delete-orphan")
@@ -102,7 +103,7 @@ class Template(Base):
     category: Mapped[str] = mapped_column(String(64), nullable=False, default="General")
     follow_ups: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON, default=list)
     is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    created_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
 
 
 class UserRole(str, enum.Enum):
@@ -129,18 +130,20 @@ class User(Base):
     designation: Mapped[str] = mapped_column(String(64), default=UserDesignation.associate_manager.value, nullable=False)
     portfolio: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     # Personal SMTP Credentials ("mails will send by that registered mail only")
     smtp_host: Mapped[Optional[str]] = mapped_column(String(255))
     smtp_port: Mapped[Optional[int]] = mapped_column(Integer)
     smtp_username: Mapped[Optional[str]] = mapped_column(String(320))
-    smtp_password: Mapped[Optional[str]] = mapped_column(String(255))
+    smtp_password: Mapped[Optional[str]] = mapped_column(Text)
     smtp_use_tls: Mapped[Optional[bool]] = mapped_column(Boolean, default=True)
     sender_name: Mapped[Optional[str]] = mapped_column(String(255))
 
     # Google OAuth2 / Gmail API tokens (send & receive over HTTPS)
-    google_refresh_token: Mapped[Optional[str]] = mapped_column(String(512))
-    google_access_token: Mapped[Optional[str]] = mapped_column(String(1024))
+    google_refresh_token: Mapped[Optional[str]] = mapped_column(Text)
+    google_access_token: Mapped[Optional[str]] = mapped_column(Text)
 
     # Account Maturing (starts at 20/day -> +10/day unused or +20/day if daily limit hit -> max 300/day)
     daily_limit: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
@@ -157,7 +160,7 @@ class Campaign(Base):
     __tablename__ = "campaigns"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[CampaignStatus] = mapped_column(SAEnum(CampaignStatus), default=CampaignStatus.draft, nullable=False)
     # When true, every step after the first is sent as a reply to the enrollment's
@@ -186,9 +189,9 @@ class CampaignStep(Base):
     __tablename__ = "campaign_steps"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id"), nullable=False)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False, index=True)
     order: Mapped[int] = mapped_column(Integer, nullable=False)
-    template_id: Mapped[int] = mapped_column(ForeignKey("templates.id"), nullable=False)
+    template_id: Mapped[int] = mapped_column(ForeignKey("templates.id", ondelete="RESTRICT"), nullable=False, index=True)
     day_offset: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     condition: Mapped[str] = mapped_column(String(32), nullable=False, default="no_reply")
 
@@ -201,8 +204,8 @@ class Enrollment(Base):
     __table_args__ = (UniqueConstraint("contact_id", "campaign_id", name="uq_enrollment"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    contact_id: Mapped[int] = mapped_column(ForeignKey("contacts.id"), nullable=False)
-    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id"), nullable=False)
+    contact_id: Mapped[int] = mapped_column(ForeignKey("contacts.id", ondelete="CASCADE"), nullable=False, index=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False, index=True)
     status: Mapped[EnrollmentStatus] = mapped_column(SAEnum(EnrollmentStatus), default=EnrollmentStatus.active, nullable=False)
     stopped_reason: Mapped[Optional[str]] = mapped_column(String(255))
     enrolled_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
@@ -222,11 +225,14 @@ class ScheduledSend(Base):
     __tablename__ = "scheduled_sends"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    enrollment_id: Mapped[int] = mapped_column(ForeignKey("enrollments.id"), nullable=False)
-    step_id: Mapped[int] = mapped_column(ForeignKey("campaign_steps.id"), nullable=False)
+    enrollment_id: Mapped[int] = mapped_column(ForeignKey("enrollments.id", ondelete="CASCADE"), nullable=False, index=True)
+    step_id: Mapped[int] = mapped_column(ForeignKey("campaign_steps.id", ondelete="CASCADE"), nullable=False, index=True)
     send_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
-    status: Mapped[SendStatus] = mapped_column(SAEnum(SendStatus), default=SendStatus.pending, nullable=False)
-    gmail_message_id: Mapped[Optional[str]] = mapped_column(String(255))
+    status: Mapped[SendStatus] = mapped_column(SAEnum(SendStatus), default=SendStatus.pending, nullable=False, index=True)
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    attempt_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    gmail_message_id: Mapped[Optional[str]] = mapped_column(String(255), index=True)
+    gmail_api_id: Mapped[Optional[str]] = mapped_column(String(128), index=True)
     gmail_thread_id: Mapped[Optional[str]] = mapped_column(String(255), index=True)
     # Subject line as actually rendered and sent. Read back by threaded follow-ups
     # to reuse the thread root's subject, so editing the template after the first
@@ -243,9 +249,9 @@ class Event(Base):
     __tablename__ = "events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    contact_id: Mapped[int] = mapped_column(ForeignKey("contacts.id"), nullable=False)
-    send_id: Mapped[Optional[int]] = mapped_column(ForeignKey("scheduled_sends.id"))
-    type: Mapped[EventType] = mapped_column(SAEnum(EventType), nullable=False)
+    contact_id: Mapped[int] = mapped_column(ForeignKey("contacts.id", ondelete="CASCADE"), nullable=False, index=True)
+    send_id: Mapped[Optional[int]] = mapped_column(ForeignKey("scheduled_sends.id", ondelete="SET NULL"), index=True)
+    type: Mapped[EventType] = mapped_column(SAEnum(EventType), nullable=False, index=True)
     data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
 
@@ -257,7 +263,7 @@ class TrackingToken(Base):
     __tablename__ = "tracking_tokens"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    send_id: Mapped[int] = mapped_column(ForeignKey("scheduled_sends.id"), nullable=False)
+    send_id: Mapped[int] = mapped_column(ForeignKey("scheduled_sends.id", ondelete="CASCADE"), nullable=False, index=True)
     kind: Mapped[TokenKind] = mapped_column(SAEnum(TokenKind), nullable=False)
     url: Mapped[Optional[str]] = mapped_column(Text)
     token: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
@@ -274,7 +280,7 @@ class MailMergeDraft(Base):
     __tablename__ = "mail_merge_drafts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
     subject: Mapped[str] = mapped_column(String(512), nullable=False, default="")
     body: Mapped[str] = mapped_column(Text, nullable=False, default="")
     cc: Mapped[Optional[str]] = mapped_column(Text)

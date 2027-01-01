@@ -66,7 +66,9 @@ type AdminTab = 'users' | 'campaigns' | 'sends' | 'activity' | 'analytics';
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) return '—';
-  const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
+  const normalized = iso.includes(' ') && !iso.includes('T') ? iso.replace(' ', 'T') : iso;
+  const hasTz = /(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized);
+  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(normalized) ? `${normalized}T00:00:00` : hasTz ? normalized : `${normalized}Z`);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString(undefined, {
     month: 'short',
@@ -78,7 +80,8 @@ function formatDateTime(iso?: string | null): string {
 
 function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number | null | undefined>>) {
   const esc = (v: string | number | null | undefined) => {
-    const s = v === null || v === undefined ? '' : String(v);
+    const raw = v === null || v === undefined ? '' : String(v);
+    const s = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
     if (s.includes(',') || s.includes('"') || s.includes('\n')) {
       return `"${s.replace(/"/g, '""')}"`;
     }
@@ -90,8 +93,10 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function Admin() {
@@ -244,27 +249,28 @@ export default function Admin() {
 
   const applyQuickDatePreset = (preset: 'all' | 'today' | '7d' | '30d') => {
     const now = new Date();
-    const toIsoDate = (d: Date) => d.toISOString().slice(0, 10);
+    const toLocalIsoDate = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     if (preset === 'all') {
       setDateFrom('');
       setDateTo('');
       setAnalyticsDays(0);
     } else if (preset === 'today') {
-      const s = toIsoDate(now);
+      const s = toLocalIsoDate(now);
       setDateFrom(s);
       setDateTo(s);
       setAnalyticsDays(1);
     } else if (preset === '7d') {
       const start = new Date(now);
       start.setDate(now.getDate() - 6);
-      setDateFrom(toIsoDate(start));
-      setDateTo(toIsoDate(now));
+      setDateFrom(toLocalIsoDate(start));
+      setDateTo(toLocalIsoDate(now));
       setAnalyticsDays(7);
     } else if (preset === '30d') {
       const start = new Date(now);
       start.setDate(now.getDate() - 29);
-      setDateFrom(toIsoDate(start));
-      setDateTo(toIsoDate(now));
+      setDateFrom(toLocalIsoDate(start));
+      setDateTo(toLocalIsoDate(now));
       setAnalyticsDays(30);
     }
   };
@@ -2516,6 +2522,7 @@ export default function Admin() {
                 ) : (
                   <iframe
                     title="admin-mail-inspector"
+                    sandbox=""
                     srcDoc={inspectedSend.body_html}
                     className="w-full flex-1 min-h-[300px] border-0"
                   />
@@ -2893,6 +2900,7 @@ export default function Admin() {
                     </div>
                     <iframe
                       title="admin-campaign-step-template"
+                      sandbox=""
                       srcDoc={inspectedCampaign.steps[campaignModalStepIdx].body_html}
                       className="w-full flex-1 min-h-[240px] border-0"
                     />

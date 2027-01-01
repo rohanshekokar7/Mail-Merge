@@ -29,11 +29,18 @@ rsync -a --delete \
   --exclude="node_modules" \
   --exclude="frontend/dist" \
   --exclude="backend/.env" \
-  --exclude="backend/data/app.db" \
+  --exclude="backend/data/app.db*" \
+  --exclude="backend/data/*.db-wal" \
+  --exclude="backend/data/*.db-shm" \
+  --exclude="backend/data/*.db-journal" \
   --exclude="backend/data/app.log*" \
+  --exclude="backend/data/*.log*" \
   --exclude="backend/data/backups" \
   "$SOURCE_DIR/" "$APP_DIR/"
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+mkdir -p "$APP_DIR/backend/data"
+chown "$APP_USER:$APP_USER" "$APP_DIR/backend/data"
+chmod 700 "$APP_DIR/backend/data"
 
 # Backend deps
 sudo -u "$APP_USER" bash <<'EOSU'
@@ -53,13 +60,25 @@ npm ci
 npm run build
 EOSU
 
-# Default .env (only if missing)
+# Default .env (only if missing) — generate a real random TRACKING_SECRET and lock perms
 if [ ! -f "$APP_DIR/backend/.env" ]; then
   cp "$APP_DIR/backend/.env.example" "$APP_DIR/backend/.env"
-  chown "$APP_USER:$APP_USER" "$APP_DIR/backend/.env"
+  RAND_SECRET="$(openssl rand -hex 32)"
+  sed -i "s|^TRACKING_SECRET=.*|TRACKING_SECRET=$RAND_SECRET|" "$APP_DIR/backend/.env"
+fi
+chown "$APP_USER:$APP_USER" "$APP_DIR/backend/.env"
+chmod 600 "$APP_DIR/backend/.env"
+
+# Ensure embedded scheduler is disabled when the dedicated ARQ worker unit exists
+if systemctl list-unit-files | grep -q '^dripbox-worker\.service'; then
+  if grep -q '^DISABLE_EMBEDDED_SCHEDULER=' "$APP_DIR/backend/.env"; then
+    sed -i 's|^DISABLE_EMBEDDED_SCHEDULER=.*|DISABLE_EMBEDDED_SCHEDULER=true|' "$APP_DIR/backend/.env"
+  else
+    echo 'DISABLE_EMBEDDED_SCHEDULER=true' >> "$APP_DIR/backend/.env"
+  fi
 fi
 
-# systemd unit
+# systemd unit (bind localhost; Caddy terminates TLS)
 cat > /etc/systemd/system/dripbox.service <<UNIT
 [Unit]
 Description=dripbox
@@ -72,7 +91,7 @@ User=$APP_USER
 Group=$APP_USER
 WorkingDirectory=$APP_DIR/backend
 EnvironmentFile=$APP_DIR/backend/.env
-ExecStart=$APP_DIR/backend/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+ExecStart=$APP_DIR/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=5
 
@@ -88,6 +107,8 @@ systemctl restart dripbox.service
 if systemctl list-unit-files | grep -q '^dripbox-worker\.service'; then
   systemctl restart dripbox-worker.service
 fi
+sleep 2
+curl -fsS --max-time 5 http://127.0.0.1:8000/api/health >/dev/null
 systemctl status dripbox.service --no-pager | tail -15 || true
 
-echo "Setup complete. App listening on port 8000."
+echo "Setup complete. App listening on 127.0.0.1:8000."

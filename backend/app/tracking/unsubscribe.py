@@ -3,13 +3,21 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from itsdangerous import BadSignature, URLSafeSerializer
+from itsdangerous import BadSignature, SignatureExpired, URLSafeSerializer, URLSafeTimedSerializer
 
 from ..config import settings
 
-_UNSUB_SERIALIZER = URLSafeSerializer(
-    settings.TRACKING_SECRET, salt="rfc8058-one-click-unsubscribe"
-)
+_UNSUB_SALT = "rfc8058-one-click-unsubscribe"
+_UNSUB_MAX_AGE_SECONDS = 60 * 60 * 24 * 365  # 1 year
+
+
+def _timed_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(settings.unsubscribe_secret, salt=_UNSUB_SALT)
+
+
+def _legacy_serializer() -> URLSafeSerializer:
+    # Allows verifying previously-sent emails signed with TRACKING_SECRET directly
+    return URLSafeSerializer(settings.TRACKING_SECRET, salt=_UNSUB_SALT)
 
 
 def sign_unsubscribe_token(
@@ -24,17 +32,25 @@ def sign_unsubscribe_token(
         payload["sid"] = int(send_id)
     if email:
         payload["e"] = email.strip().lower()
-    return _UNSUB_SERIALIZER.dumps(payload)
+    if not payload:
+        raise ValueError("Unsubscribe token payload cannot be empty")
+    return _timed_serializer().dumps(payload)
 
 
 def unsign_unsubscribe_token(token: str) -> dict[str, Any]:
+    data: Any = None
     try:
-        data = _UNSUB_SERIALIZER.loads(token)
-        if not isinstance(data, dict):
-            raise ValueError("Invalid unsubscribe payload")
-        return data
-    except BadSignature as exc:
-        raise ValueError("Invalid unsubscribe token signature") from exc
+        data = _timed_serializer().loads(token, max_age=_UNSUB_MAX_AGE_SECONDS)
+    except SignatureExpired as exc:
+        raise ValueError("Unsubscribe link has expired") from exc
+    except BadSignature:
+        try:
+            data = _legacy_serializer().loads(token)
+        except BadSignature as exc:
+            raise ValueError("Invalid unsubscribe token signature") from exc
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Invalid unsubscribe payload")
+    return data
 
 
 def build_unsubscribe_url(

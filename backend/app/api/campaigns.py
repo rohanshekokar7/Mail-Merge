@@ -293,6 +293,7 @@ def duplicate_campaign(
             order=s.order,
             template_id=s.template_id,
             day_offset=s.day_offset,
+            condition=getattr(s, "condition", "no_reply") or "no_reply",
         ))
     db.flush()
     if payload.copy_recipients:
@@ -316,19 +317,35 @@ def replace_steps(
     current_user: User = Depends(get_current_user),
 ):
     c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
+    from ..auth_utils import can_view_template
     steps = payload.steps
     for s in steps:
-        if not db.get(Template, s.template_id):
+        tpl = db.get(Template, s.template_id)
+        if not tpl:
             raise HTTPException(400, f"template {s.template_id} not found")
+        if current_user.role != UserRole.admin and not can_view_template(current_user, tpl.category):
+            raise HTTPException(403, f"You do not have access to template {s.template_id}")
+    has_sends = db.scalar(
+        select(ScheduledSend.id)
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .where(Enrollment.campaign_id == c.id)
+        .limit(1)
+    )
+    if has_sends is not None:
+        raise HTTPException(409, "Cannot replace steps on a campaign that already has scheduled or sent emails.")
     for existing in list(c.steps):
         db.delete(existing)
     db.flush()
     for s in steps:
+        cond = getattr(s, "condition", "no_reply") or "no_reply"
+        if cond not in {"always", "no_reply", "not_opened"}:
+            raise HTTPException(400, f"invalid step condition: {cond}")
         db.add(CampaignStep(
             campaign_id=c.id,
             order=s.order,
             template_id=s.template_id,
             day_offset=s.day_offset,
+            condition=cond,
         ))
     db.commit()
     db.refresh(c)
@@ -345,7 +362,9 @@ def enroll(
     c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
     ids: list[int] = []
     vis = contact_visibility_clause(current_user)
-    if payload.contact_ids:
+    if payload.contact_ids is not None:
+        if len(payload.contact_ids) == 0:
+            raise HTTPException(400, "contact_ids cannot be empty")
         q_chk = select(Contact.id).where(Contact.id.in_(list(payload.contact_ids)))
         if vis is not None:
             q_chk = q_chk.where(vis)
@@ -465,13 +484,15 @@ def _dispatch_rows_with_safe_plan(
     def_rows = rows[imm_count:]
     slots = plan.get("scheduled_slots_utc") or []
     now_utc = datetime.utcnow()
+    imm_updated = False
     for r in imm_rows:
         if r.send_at and r.send_at < now_utc:
             r.send_at = now_utc
+            imm_updated = True
     for idx, r in enumerate(def_rows):
         if idx < len(slots):
             r.send_at = slots[idx]
-    if def_rows or always_commit:
+    if def_rows or imm_updated or always_commit:
         db.commit()
     if imm_rows:
         blast_pending_sends([r.id for r in imm_rows])
@@ -498,8 +519,11 @@ def send_all_now(
         db.scalars(
             select(ScheduledSend)
             .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .join(Contact, Enrollment.contact_id == Contact.id)
             .where(
                 Enrollment.campaign_id == campaign_id,
+                Enrollment.status == EnrollmentStatus.active,
+                Contact.unsubscribed == False,  # noqa: E712
                 ScheduledSend.status == SendStatus.pending,
             )
             .order_by(ScheduledSend.send_at.asc())
@@ -525,8 +549,11 @@ def send_safe_batch_now(
         db.scalars(
             select(ScheduledSend)
             .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .join(Contact, Enrollment.contact_id == Contact.id)
             .where(
                 Enrollment.campaign_id == campaign_id,
+                Enrollment.status == EnrollmentStatus.active,
+                Contact.unsubscribed == False,  # noqa: E712
                 ScheduledSend.status == SendStatus.pending,
             )
             .order_by(ScheduledSend.send_at.asc())
@@ -547,17 +574,29 @@ def retry_failed_sends(
 ):
     """Reset all failed sends in this campaign to pending and reschedule them safely."""
     c = require_campaign_access(db.get(Campaign, campaign_id), current_user)
-    rows = list(
+    candidates = list(
         db.scalars(
             select(ScheduledSend)
             .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+            .join(Contact, Enrollment.contact_id == Contact.id)
+            .join(CampaignStep, ScheduledSend.step_id == CampaignStep.id)
             .where(
                 Enrollment.campaign_id == campaign_id,
+                Enrollment.status == EnrollmentStatus.active,
+                Contact.unsubscribed == False,  # noqa: E712
                 ScheduledSend.status == SendStatus.failed,
             )
-            .order_by(ScheduledSend.send_at.asc())
+            .order_by(Enrollment.id.asc(), CampaignStep.order.asc(), ScheduledSend.send_at.asc())
         ).all()
     )
+    # Only retry the earliest failed step per enrollment (avoid blasting step 0 + 1 together)
+    rows: list[ScheduledSend] = []
+    seen_enr: set[int] = set()
+    for r in candidates:
+        if r.enrollment_id in seen_enr:
+            continue
+        seen_enr.add(r.enrollment_id)
+        rows.append(r)
     if not rows:
         return {"retried": 0, "queued": 0, "immediate_count": 0, "deferred_count": 0}
 
@@ -565,6 +604,8 @@ def retry_failed_sends(
     for r in rows:
         r.status = SendStatus.pending
         r.error = None
+        r.claimed_at = None
+        r.attempt_token = None
         r.send_at = now_utc
 
     res = _dispatch_rows_with_safe_plan(db, c, current_user, rows, always_commit=True)

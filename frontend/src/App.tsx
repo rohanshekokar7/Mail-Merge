@@ -87,7 +87,7 @@ export default function App() {
   }, [location.pathname, location.search]);
 
   const trimmedQuery = globalQuery.trim();
-  const effectiveSearchQuery = debouncedQuery || trimmedQuery;
+  const effectiveSearchQuery = debouncedQuery;
 
   const {
     data: ragData,
@@ -109,7 +109,9 @@ export default function App() {
   const handleSelectResult = (item: SemanticSearchResultItem) => {
     setSearchFocused(false);
     setMobileSearchOpen(false);
-    navigate(item.route);
+    if (item.route && item.route.startsWith('/') && !item.route.startsWith('//')) {
+      navigate(item.route);
+    }
   };
 
   const handleGlobalSearchSubmit = (e: React.FormEvent) => {

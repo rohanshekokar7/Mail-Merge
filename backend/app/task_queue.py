@@ -215,13 +215,12 @@ def enqueue_send_batch(send_ids: list[int], enforce_rate_limits: bool = True) ->
         if idx < len(send_ids) - 1 and (a > 0 or b > 0):
             cumulative += random.uniform(a, b)
 
-    batch_nonce = int(time.time() * 1000)
     arq_jobs: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
         (
             "dispatch_single_send_task",
             (sid, enforce_rate_limits),
             {
-                "_job_id": f"send:{sid}:{batch_nonce}",
+                "_job_id": f"send:{sid}",
                 "_defer_by": timedelta(seconds=round(delay_sec, 2)),
             },
         )

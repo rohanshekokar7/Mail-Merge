@@ -168,7 +168,9 @@ def get_redis_client() -> Optional[redis.Redis]:
             client.ping()
             _REDIS_CLIENT = client
             _REDIS_LAST_FAIL_TS = 0.0
-            logger.info("Connected to Redis cache/rate-limit store at %s", url)
+            import re as _re
+            safe_url = _re.sub(r"(rediss?://[^:/@\s]*:)([^@\s]+)(@)", r"\1[REDACTED]\3", url)
+            logger.info("Connected to Redis cache/rate-limit store at %s", safe_url)
             return _REDIS_CLIENT
         except Exception as exc:
             _REDIS_LAST_FAIL_TS = time.monotonic()
@@ -292,15 +294,17 @@ def rate_limit_allow(
     client = get_redis_client()
     if client is not None:
         try:
-            pipe = client.pipeline()
-            pipe.incr(key)
-            pipe.ttl(key)
-            count_val, ttl_val = pipe.execute()
+            # Atomic INCR + EXPIRE via Lua prevents permanent keys if connection drops mid-pipeline
+            lua = (
+                "local c = redis.call('INCR', KEYS[1]); "
+                "if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; "
+                "local t = redis.call('TTL', KEYS[1]); "
+                "if t < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]); t = tonumber(ARGV[1]); end; "
+                "return {c, t}"
+            )
+            count_val, ttl_val = client.eval(lua, 1, key, win)
             count = int(count_val)
             ttl = int(ttl_val)
-            if ttl < 0:
-                client.expire(key, win)
-                ttl = win
             return count <= limit, count, max(1, ttl)
         except Exception:
             _mark_redis_down()

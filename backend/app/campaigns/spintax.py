@@ -23,10 +23,11 @@ import re
 from typing import Any, Optional
 
 from jinja2 import BaseLoader, Environment, FileSystemLoader, Undefined, select_autoescape
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 # Matches single-brace `{choice1|choice2|...}` spintax blocks that contain at least
 # one `|` and are NOT part of Jinja2 `{{ ... }}` or `{% ... %}` delimiters.
-_SPINTAX_BLOCK_RE = re.compile(r"(?<!\{)\{([^{}%|]+(?:\|[^{}%]*)+)\}(?!\})")
+_SPINTAX_BLOCK_RE = re.compile(r"(?<!\{)\{([^{}|]+(?:\|[^{}]*)+)\}(?!\})")
 
 # Detects variables guarded by explicit fallbacks so preview warnings don't nag
 _FALLBACK_GUARDED_RE = re.compile(
@@ -129,8 +130,8 @@ def enrich_render_context(ctx: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def smart_default(value: Any, default_value: Any = "", boolean: bool = True) -> Any:
-    """Jinja2 `default` filter where `boolean=True` by default and whitespace counts as blank."""
+def smart_default(value: Any, default_value: Any = "", boolean: bool = False) -> Any:
+    """Fallback when value is undefined, None, empty, or whitespace-only (preserves 0 and False)."""
     if isinstance(value, Undefined) or value is None:
         return default_value
     if isinstance(value, str) and value.strip() == "":
@@ -161,16 +162,16 @@ def configure_jinja_env(env: Environment) -> Environment:
     return env
 
 
-def build_string_jinja_env(autoescape: bool = False) -> Environment:
-    env = Environment(
+def build_string_jinja_env(autoescape: bool = False) -> ImmutableSandboxedEnvironment:
+    env = ImmutableSandboxedEnvironment(
         loader=BaseLoader(),
         autoescape=select_autoescape(["html", "xml"]) if autoescape else False,
     )
     return configure_jinja_env(env)
 
 
-def build_file_jinja_env(templates_dir: str) -> Environment:
-    env = Environment(
+def build_file_jinja_env(templates_dir: str) -> ImmutableSandboxedEnvironment:
+    env = ImmutableSandboxedEnvironment(
         loader=FileSystemLoader(templates_dir),
         autoescape=select_autoescape(["html", "xml"]),
     )

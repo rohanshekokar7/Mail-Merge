@@ -8,20 +8,34 @@ import secrets
 from datetime import datetime
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Header, status
+from fastapi import Cookie, Depends, HTTPException, Header, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .config import settings
+from .crypto import decrypt_secret
 from .db import get_db, SessionLocal
 from .models import Campaign, Contact, Enrollment, User, UserRole
 from .settings_store import resolve_email_creds
 
 logger = logging.getLogger("app")
 
-_SERIALIZER = URLSafeTimedSerializer(settings.TRACKING_SECRET, salt="user-auth-token")
+SESSION_COOKIE_NAME = "mm_session"
 TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 7  # 7 days
+_PBKDF2_ITERATIONS = 600_000
+
+
+def _auth_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(settings.auth_secret, salt="user-auth-token")
+
+
+def _oauth_state_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(settings.oauth_state_secret, salt="google-oauth-state")
+
+
+# Keep alias for backwards compatibility in imports
+_SERIALIZER = URLSafeTimedSerializer(settings.auth_secret, salt="user-auth-token")
 
 SUPER_ADMIN_EMAIL = "anantbhaidav@gmail.com"
 SUPER_ADMIN_EMAILS: frozenset[str] = frozenset({
@@ -44,14 +58,14 @@ ALLOWED_EMAIL_POLICY_MSG = (
 def get_allowed_auth_policy() -> tuple[set[str], set[str]]:
     """Return (allowed_domains, allowed_exact_emails) for portal login & OAuth."""
     domains = set(DEFAULT_ALLOWED_DOMAINS)
-    raw_doms = (os.getenv("ALLOWED_EMAIL_DOMAINS") or "").strip()
+    raw_doms = (settings.ALLOWED_EMAIL_DOMAINS or os.getenv("ALLOWED_EMAIL_DOMAINS") or "").strip()
     for d in raw_doms.split(","):
         clean_d = d.strip().lower().lstrip("@")
         if clean_d:
             domains.add(clean_d)
 
     emails = set(DEFAULT_ALLOWED_EMAILS)
-    raw_emails = (os.getenv("ALLOWED_GOOGLE_EMAILS") or "").strip()
+    raw_emails = (settings.ALLOWED_GOOGLE_EMAILS or os.getenv("ALLOWED_GOOGLE_EMAILS") or "").strip()
     for e in raw_emails.split(","):
         clean_e = e.strip().lower()
         if clean_e and "@" in clean_e:
@@ -80,39 +94,47 @@ def is_allowed_portal_email(email: Optional[str]) -> bool:
 
 
 def hash_password(password: str) -> tuple[str, str]:
-    """Hash password using PBKDF2-HMAC-SHA256 with cryptographically random salt."""
+    """Hash password using PBKDF2-HMAC-SHA256 (600k iterations) with random salt."""
     salt_bytes = secrets.token_bytes(16)
     salt_hex = salt_bytes.hex()
-    hashed = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, 100_000)
-    return hashed.hex(), salt_hex
+    hashed = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, _PBKDF2_ITERATIONS)
+    return f"pbkdf2${_PBKDF2_ITERATIONS}${hashed.hex()}", salt_hex
 
 
 def verify_password(password: str, hashed_hex: str, salt_hex: str) -> bool:
-    """Verify password against salt and stored hash."""
+    """Verify password against salt and stored hash (supports legacy 100k and 600k formats)."""
     try:
         salt_bytes = bytes.fromhex(salt_hex)
-        expected_hash = bytes.fromhex(hashed_hex)
-        actual_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, 100_000)
+        if hashed_hex.startswith("pbkdf2$"):
+            _, iter_str, digest_hex = hashed_hex.split("$", 2)
+            iterations = int(iter_str)
+            expected_hash = bytes.fromhex(digest_hex)
+        else:
+            iterations = 100_000
+            expected_hash = bytes.fromhex(hashed_hex)
+        actual_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, iterations)
         return secrets.compare_digest(actual_hash, expected_hash)
     except Exception:
         return False
 
 
 def create_access_token(user: User) -> str:
-    """Generate signed authentication token containing user ID and role."""
+    """Generate signed authentication token containing user ID, role, and token version."""
+    from datetime import timezone
     payload = {
         "sub": user.id,
         "email": user.email,
         "role": user.role.value if hasattr(user.role, "value") else str(user.role),
-        "created_at": datetime.utcnow().isoformat(),
+        "tv": int(getattr(user, "token_version", 0) or 0),
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    return _SERIALIZER.dumps(payload)
+    return _auth_serializer().dumps(payload)
 
 
 def decode_access_token(token: str) -> dict:
     """Decode and validate authentication token."""
     try:
-        return _SERIALIZER.loads(token, max_age=TOKEN_MAX_AGE_SECONDS)
+        return _auth_serializer().loads(token, max_age=TOKEN_MAX_AGE_SECONDS)
     except SignatureExpired:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -125,19 +147,33 @@ def decode_access_token(token: str) -> dict:
         )
 
 
+def _extract_bearer_or_cookie_token(
+    authorization: Optional[str],
+    session_cookie: Optional[str],
+) -> Optional[str]:
+    if authorization and authorization.startswith("Bearer "):
+        tok = authorization.split("Bearer ", 1)[1].strip()
+        if tok:
+            return tok
+    if session_cookie and session_cookie.strip():
+        return session_cookie.strip()
+    return None
+
+
 def get_current_user(
     authorization: Optional[str] = Header(None),
+    mm_session: Optional[str] = Cookie(None, alias=SESSION_COOKIE_NAME),
     db: Session = Depends(get_db),
 ) -> User:
     """FastAPI dependency to extract and verify the current authenticated user."""
-    if not authorization or not authorization.startswith("Bearer "):
+    token = _extract_bearer_or_cookie_token(authorization, mm_session)
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required. Please log in.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token = authorization.split("Bearer ", 1)[1].strip()
     payload = decode_access_token(token)
     user_id = payload.get("sub")
     if not user_id:
@@ -148,24 +184,34 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account not found.")
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account has been deactivated.")
+    if int(payload.get("tv", 0)) != int(getattr(user, "token_version", 0) or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been invalidated. Please log in again.",
+        )
 
     return user
 
 
 def get_current_user_optional(
     authorization: Optional[str] = Header(None),
+    mm_session: Optional[str] = Cookie(None, alias=SESSION_COOKIE_NAME),
     db: Session = Depends(get_db),
 ) -> Optional[User]:
     """Optional authentication dependency; returns None if not authenticated."""
-    if not authorization or not authorization.startswith("Bearer "):
+    token = _extract_bearer_or_cookie_token(authorization, mm_session)
+    if not token:
         return None
     try:
-        token = authorization.split("Bearer ", 1)[1].strip()
         payload = decode_access_token(token)
         user_id = payload.get("sub")
         if user_id:
             user = db.get(User, user_id)
-            if user and user.is_active:
+            if (
+                user
+                and user.is_active
+                and int(payload.get("tv", 0)) == int(getattr(user, "token_version", 0) or 0)
+            ):
                 return user
     except Exception:
         pass
@@ -256,8 +302,17 @@ def is_confidential_cmr_am(user: Optional[User]) -> bool:
         return False
     if getattr(user, "designation", None) != "associate_manager":
         return False
+    raw_port = (getattr(user, "portfolio", None) or "").lower()
+    if re.search(r"\bcmr\b", raw_port) or "corporate & media" in raw_port or "corporate and media" in raw_port:
+        return True
     ports = [p.lower() for p in get_user_portfolios(user)]
-    return any(p == "cmr" or "cmr" in p.split() or "corporate & media" in p for p in ports)
+    return any(
+        p == "cmr"
+        or bool(re.search(r"\bcmr\b", p))
+        or "corporate & media" in p
+        or "corporate and media" in p
+        for p in ports
+    )
 
 
 _DESIGNATION_ALIASES = {
@@ -392,18 +447,20 @@ def resolve_user_sending_creds(db: Session, user: Optional[User]) -> dict:
     sender_email = user.email.strip().lower()
     sender_name = user.sender_name.strip() if user.sender_name else user.name
 
-    smtp_host = user.smtp_host or sys_creds.get("smtp_host") or settings.SMTP_HOST
+    sys_smtp_host = (sys_creds.get("smtp_host") or settings.SMTP_HOST or "").strip().lower()
+    smtp_host = (user.smtp_host or sys_smtp_host or settings.SMTP_HOST).strip()
     smtp_port = user.smtp_port or sys_creds.get("smtp_port") or settings.SMTP_PORT
     smtp_username = sender_email
 
-    # Only inherit global/system SMTP password if the global SMTP username matches this user
+    # Only inherit global/system SMTP password if BOTH username AND host match the system relay
     sys_user_email = (sys_creds.get("smtp_username") or sys_creds.get("sender_email") or "").strip().lower()
+    host_matches_sys = smtp_host.lower() == sys_smtp_host
     fallback_sys_pw = (
-        (sys_creds.get("smtp_password") or settings.SMTP_PASSWORD)
-        if sys_user_email and sys_user_email == sender_email
+        (decrypt_secret(sys_creds.get("smtp_password")) or settings.SMTP_PASSWORD)
+        if sys_user_email and sys_user_email == sender_email and host_matches_sys
         else ""
     )
-    raw_pw = user.smtp_password or fallback_sys_pw
+    raw_pw = decrypt_secret(user.smtp_password) or fallback_sys_pw
     smtp_password = normalize_mail_password(raw_pw, smtp_host)
     smtp_use_tls = (
         user.smtp_use_tls
@@ -426,80 +483,53 @@ def resolve_user_sending_creds(db: Session, user: Optional[User]) -> dict:
         "imap_port": imap_port,
         "imap_username": smtp_username,
         "imap_password": normalize_mail_password(raw_pw, imap_host),
-        "google_refresh_token": user.google_refresh_token,
+        "google_refresh_token": decrypt_secret(user.google_refresh_token),
     }
 
 
 def seed_default_admin_if_empty(db: Session) -> None:
-    """Ensure authorized E-Cell admin accounts exist and unauthorized non-cell accounts are disabled."""
+    """Provision initial admin ONLY from explicit env vars (no hardcoded passwords or backdoors)."""
     changed = False
 
-    # 1. Migrate legacy placeholder admin@mailmerge.com / .local to admin@ecell-iitkgp.co.in
-    target_cell_admin = "admin@ecell-iitkgp.co.in"
-    cell_admin = db.scalar(select(User).where(User.email == target_cell_admin))
+    # 1. Disable deprecated placeholder admin accounts if present
     legacy_admins = db.scalars(
         select(User).where(User.email.in_(["admin@mailmerge.com", "admin@mailmerge.local"]))
     ).all()
     for leg in legacy_admins:
-        if cell_admin is None:
-            leg.email = target_cell_admin
-            leg.smtp_username = target_cell_admin
-            leg.role = UserRole.admin
-            leg.is_active = True
-            cell_admin = leg
+        if leg.is_active or leg.google_refresh_token:
+            leg.is_active = False
+            leg.google_refresh_token = None
+            leg.google_access_token = None
+            leg.token_version = int(getattr(leg, "token_version", 0) or 0) + 1
             changed = True
-        else:
-            if leg.is_active or leg.google_refresh_token:
-                leg.is_active = False
-                leg.google_refresh_token = None
-                leg.google_access_token = None
-                changed = True
 
-    # 2. Ensure admin@ecell-iitkgp.co.in exists
-    if cell_admin is None:
-        logger.info("Initializing E-Cell administrator account: %s", target_cell_admin)
-        h, s = hash_password("admin123")
-        cell_admin = User(
-            email=target_cell_admin,
-            name="E-Cell Administrator",
-            hashed_password=h,
-            salt=s,
-            role=UserRole.admin,
-            is_active=True,
-            sender_name="Entrepreneurship Cell, IIT Kharagpur",
-            smtp_username=target_cell_admin,
-        )
-        db.add(cell_admin)
-        changed = True
-
-    # 3. Ensure all super admins are provisioned as active Admins
-    super_admin_defaults = {
-        SUPER_ADMIN_EMAIL: "Anant Bhaidav",
-        "shekokarrohan2007@gmail.com": "Rohan Shekokar",
-    }
-    for sa_email in SUPER_ADMIN_EMAILS:
-        super_admin = db.scalar(select(User).where(func.lower(User.email) == sa_email))
-        if super_admin is None:
-            h, s = hash_password("admin123")
-            super_admin = User(
-                email=sa_email,
-                name=super_admin_defaults.get(sa_email, sa_email.split("@")[0]),
+    # 2. Provision initial admin strictly from env vars when configured
+    init_email = (settings.INITIAL_ADMIN_EMAIL or os.getenv("INITIAL_ADMIN_EMAIL") or "").strip().lower()
+    init_pw = settings.INITIAL_ADMIN_PASSWORD or os.getenv("INITIAL_ADMIN_PASSWORD") or ""
+    if init_email and init_pw:
+        if len(init_pw) < 10:
+            raise RuntimeError("INITIAL_ADMIN_PASSWORD must be at least 10 characters long.")
+        existing = db.scalar(select(User).where(func.lower(User.email) == init_email))
+        if existing is None:
+            logger.info("Bootstrapping initial administrator account from env: %s", init_email)
+            h, s = hash_password(init_pw)
+            db.add(User(
+                email=init_email,
+                name="Administrator",
                 hashed_password=h,
                 salt=s,
                 role=UserRole.admin,
                 is_active=True,
+                email_verified=True,
                 sender_name="Entrepreneurship Cell, IIT Kharagpur",
-                smtp_username=sa_email,
-            )
-            db.add(super_admin)
+                smtp_username=init_email,
+            ))
             changed = True
-        else:
-            if super_admin.role != UserRole.admin or not super_admin.is_active:
-                super_admin.role = UserRole.admin
-                super_admin.is_active = True
-                changed = True
-
-    # Note: Previously deactivated non-ecell accounts on boot; now any admin-provisioned account is permitted.
+    elif db.scalar(select(User.id).limit(1)) is None:
+        logger.warning(
+            "No users exist yet. Set INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD in backend/.env "
+            "or sign in with Google OAuth as an allowed admin email."
+        )
 
     if changed:
         db.commit()

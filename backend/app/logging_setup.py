@@ -30,21 +30,22 @@ SENSITIVE_KEY_TOKENS: tuple[str, ...] = (
 
 # Regex patterns to scrub sensitive fields even inside pre-formatted strings or URLs
 _JSON_SENSITIVE_KV_RE = re.compile(
-    r'("(?P<key>[^"]*(?:password|passwd|pwd|secret|token|authorization|cookie|api_key|apikey|credential|salt|hash|content_b64|private_key)[^"]*)"\s*:\s*)("[^"]*"|\'[^\']*\'|null|true|false|-?\d+(?:\.\d+)?)',
+    r'("(?P<key>[^"]*(?:password|passwd|pwd|secret|token|authorization|cookie|api_key|apikey|credential|salt|hash|content_b64|private_key)[^"]*)"\s*:\s*)("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|null|true|false|-?\d+(?:\.\d+)?)',
     re.IGNORECASE,
 )
 _PYDICT_SENSITIVE_KV_RE = re.compile(
-    r"('(?P<key>[^']*(?:password|passwd|pwd|secret|token|authorization|cookie|api_key|apikey|credential|salt|hash|content_b64|private_key)[^']*)'\s*:\s*)('[^']*'|\"[^\"]*\"|None|True|False|-?\d+(?:\.\d+)?)",
+    r"('(?P<key>[^']*(?:password|passwd|pwd|secret|token|authorization|cookie|api_key|apikey|credential|salt|hash|content_b64|private_key)[^']*)'\s*:\s*)('(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|None|True|False|-?\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 _QUERY_SENSITIVE_RE = re.compile(
-    r"((?:[?&]|\b)(?:password|passwd|pwd|secret|token|google_token|refresh_token|access_token|code|api_key|apikey)=)([^&\s\"']+)",
+    r"([?&][^=&\s\"']*(?:password|passwd|pwd|secret|token|code|api_key|apikey)[^=&\s\"']*=)([^&\s\"']+)",
     re.IGNORECASE,
 )
 _AUTH_HEADER_RE = re.compile(
     r"(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+",
     re.IGNORECASE,
 )
+_REDIS_URL_PW_RE = re.compile(r"(rediss?://[^:/@\s]*:)([^@\s]+)(@)", re.IGNORECASE)
 
 
 def is_sensitive_key(key: Any) -> bool:
@@ -56,20 +57,22 @@ def is_sensitive_key(key: Any) -> bool:
     return any(tok in k for tok in SENSITIVE_KEY_TOKENS)
 
 
-def sanitize_payload_for_log(obj: Any, max_str_len: int = 400) -> Any:
-    """Recursively redact passwords, tokens, OAuth codes, and secrets from structured payloads."""
+def sanitize_payload_for_log(obj: Any, max_str_len: int = 400, _depth: int = 0) -> Any:
+    """Recursively redact passwords, tokens, OAuth codes, and secrets with depth cap."""
+    if _depth > 8:
+        return "[TRUNCATED]"
     if isinstance(obj, dict):
         sanitized: dict[str, Any] = {}
         for k, v in obj.items():
             if is_sensitive_key(k):
                 sanitized[str(k)] = "[REDACTED]"
             else:
-                sanitized[str(k)] = sanitize_payload_for_log(v, max_str_len=max_str_len)
+                sanitized[str(k)] = sanitize_payload_for_log(v, max_str_len=max_str_len, _depth=_depth + 1)
         return sanitized
     if isinstance(obj, list):
-        return [sanitize_payload_for_log(item, max_str_len=max_str_len) for item in obj[:25]]
+        return [sanitize_payload_for_log(item, max_str_len=max_str_len, _depth=_depth + 1) for item in obj[:25]]
     if isinstance(obj, tuple):
-        return tuple(sanitize_payload_for_log(item, max_str_len=max_str_len) for item in obj[:25])
+        return tuple(sanitize_payload_for_log(item, max_str_len=max_str_len, _depth=_depth + 1) for item in obj[:25])
     if isinstance(obj, str):
         scrubbed = redact_log_text(obj)
         if len(scrubbed) > max_str_len:
@@ -79,13 +82,14 @@ def sanitize_payload_for_log(obj: Any, max_str_len: int = 400) -> Any:
 
 
 def redact_log_text(text: str) -> str:
-    """Scrub sensitive JSON values, dict literals, query params, and auth headers from free text."""
+    """Scrub sensitive JSON values, dict literals, query params, Redis URIs, and auth headers."""
     if not text:
         return text
     out = _JSON_SENSITIVE_KV_RE.sub(r'\1"[REDACTED]"', text)
     out = _PYDICT_SENSITIVE_KV_RE.sub(r"\1'[REDACTED]'", out)
     out = _QUERY_SENSITIVE_RE.sub(r"\1[REDACTED]", out)
     out = _AUTH_HEADER_RE.sub(r"\1[REDACTED]", out)
+    out = _REDIS_URL_PW_RE.sub(r"\1[REDACTED]\3", out)
     return out
 
 

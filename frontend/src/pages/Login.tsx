@@ -19,7 +19,7 @@ export default function Login() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const googleToken = params.get('google_token');
+    const googleOk = params.get('google_ok');
     const googleError = params.get('google_error');
 
     if (googleError) {
@@ -28,18 +28,18 @@ export default function Login() {
       return;
     }
 
-    if (googleToken) {
+    if (googleOk) {
+      window.history.replaceState({}, document.title, window.location.pathname);
       setLoading(true);
-      localStorage.setItem('auth_token', googleToken);
       getMyProfile()
         .then((userProfile) => {
-          login(googleToken, userProfile);
-          window.history.replaceState({}, document.title, window.location.pathname);
+          login(null, userProfile);
           navigate(from, { replace: true });
         })
         .catch(() => {
-          localStorage.removeItem('auth_token');
           setError('Google sign-in succeeded, but failed to load profile. Please try again.');
+        })
+        .finally(() => {
           setLoading(false);
         });
     }
@@ -47,7 +47,7 @@ export default function Login() {
 
   const handleGoogleLogin = () => {
     const origin = encodeURIComponent(window.location.origin);
-    const oauthBase = window.location.hostname === 'localhost' ? apiBase : '';
+    const oauthBase = apiBase || '';
     window.location.href = `${oauthBase}/api/auth/google/login?frontend_origin=${origin}`;
   };
 

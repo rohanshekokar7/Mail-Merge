@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth_utils import get_current_admin, get_current_user, resolve_user_sending_creds
+from ..auth_utils import get_current_admin, get_current_user, normalize_mail_password, resolve_user_sending_creds
+from ..crypto import encrypt_secret
 from ..db import get_db
 from ..deliverability import verify_sender_domain_dns
+from ..html_sanitize import is_safe_http_url
 from ..models import Setting, User
 from ..settings_store import (
     PASSWORD_KEYS,
@@ -21,6 +25,32 @@ from ..settings_store import (
 
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
+
+
+class SettingsUpdatePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    smtp_host: Optional[str] = None
+    smtp_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    smtp_username: Optional[str] = None
+    smtp_password: Optional[str] = None
+    smtp_use_tls: Optional[bool] = None
+    imap_host: Optional[str] = None
+    imap_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    imap_username: Optional[str] = None
+    imap_password: Optional[str] = None
+    sender_email: Optional[str] = None
+    sender_name: Optional[str] = None
+    base_url: Optional[str] = None
+    dkim_selector: Optional[str] = None
+    daily_send_cap: Optional[int] = Field(default=None, ge=1, le=2000)
+    unsubscribe_keyword: Optional[str] = None
+    send_window_enabled: Optional[bool] = None
+    send_timezone: Optional[str] = None
+    send_hour_start: Optional[int] = Field(default=None, ge=0, le=23)
+    send_hour_end: Optional[int] = Field(default=None, ge=1, le=24)
+    send_weekdays_only: Optional[bool] = None
+    send_at_jitter_minutes: Optional[int] = Field(default=None, ge=0, le=120)
 
 
 def _load_all(db: Session) -> dict[str, Any]:
@@ -36,8 +66,6 @@ def _serialize(db: Session) -> dict[str, Any]:
             out[k] = mask_password(v)
         else:
             out[k] = v
-    # Always include the password-set helper flags so the frontend can render
-    # the "(saved)" hint even when the password is sourced from env.
     out["smtp_password_set"] = db_password_is_set(db, "smtp_password")
     out["imap_password_set"] = db_password_is_set(db, "imap_password")
     out["effective_base_url"] = resolve_base_url(db)
@@ -48,34 +76,39 @@ def _serialize(db: Session) -> dict[str, Any]:
 @router.get("")
 def list_settings(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    _admin: User = Depends(get_current_admin),
 ):
     return _serialize(db)
 
 
 @router.put("")
 def update_settings(
-    payload: dict[str, Any],
+    payload: SettingsUpdatePayload,
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    for key, value in payload.items():
-        # Never let derived/read-only fields be written.
-        if key in (
-            "smtp_password_set",
-            "imap_password_set",
-            "effective_base_url",
-            "effective_dkim_selector",
-        ):
-            continue
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("base_url") and not is_safe_http_url(data["base_url"], allow_mailto=False):
+        raise HTTPException(status_code=400, detail="base_url must be a valid http:// or https:// URL.")
+    if data.get("send_timezone"):
+        try:
+            ZoneInfo(data["send_timezone"])
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid IANA send_timezone.") from exc
+    eff_start = data.get("send_hour_start")
+    eff_end = data.get("send_hour_end")
+    if eff_start is not None and eff_end is not None and eff_start >= eff_end:
+        raise HTTPException(status_code=400, detail="send_hour_start must be less than send_hour_end.")
 
+    for key, value in data.items():
         if key in PASSWORD_KEYS:
-            # Skip-on-mask: empty string or the mask sentinel means "leave alone".
-            if value is None or value == "" or value == MASK:
+            if value is None or str(value).strip() == "" or value == MASK:
                 continue
-            _upsert(db, key, value)
+            host_hint = data.get("smtp_host") if key == "smtp_password" else data.get("imap_host")
+            norm_pw = normalize_mail_password(str(value), host_hint)
+            if norm_pw:
+                _upsert(db, key, encrypt_secret(norm_pw))
         else:
-            # Non-password: empty string clears the DB row (env fallback applies).
             if value is None or value == "":
                 row = db.get(Setting, key)
                 if row is not None:

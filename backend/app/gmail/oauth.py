@@ -3,11 +3,14 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Optional
 
+from ..config import settings
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -24,10 +27,13 @@ GOOGLE_SCOPES = " ".join([
     "https://www.googleapis.com/auth/spreadsheets",
 ])
 
+_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
+_TOKEN_CACHE_LOCK = threading.Lock()
+
 
 def get_google_client_creds() -> tuple[str, str]:
-    client_id = (os.getenv("GOOGLE_CLIENT_ID") or "").strip()
-    client_secret = (os.getenv("GOOGLE_CLIENT_SECRET") or "").strip()
+    client_id = (settings.GOOGLE_CLIENT_ID or os.getenv("GOOGLE_CLIENT_ID") or "").strip()
+    client_secret = (settings.GOOGLE_CLIENT_SECRET or os.getenv("GOOGLE_CLIENT_SECRET") or "").strip()
     return client_id, client_secret
 
 
@@ -120,6 +126,9 @@ def exchange_google_code(code: str, redirect_uri: str) -> dict:
         body = e.read().decode("utf-8", errors="ignore")
         raise RuntimeError(f"Failed to fetch Google profile ({e.code}): {body}") from e
 
+    if userinfo.get("verified_email") is not True:
+        raise RuntimeError("Google account email is not verified.")
+
     return {
         "access_token": access_token,
         "refresh_token": token_data.get("refresh_token"),
@@ -129,6 +138,15 @@ def exchange_google_code(code: str, redirect_uri: str) -> dict:
 
 
 def refresh_access_token(refresh_token: str) -> str:
+    import hashlib
+
+    cache_key = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+    now_mono = time.monotonic()
+    with _TOKEN_CACHE_LOCK:
+        cached = _TOKEN_CACHE.get(cache_key)
+        if cached and cached[1] > now_mono:
+            return cached[0]
+
     client_id, client_secret = get_google_client_creds()
     if not client_id or not client_secret:
         raise RuntimeError("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET not configured.")
@@ -144,6 +162,11 @@ def refresh_access_token(refresh_token: str) -> str:
     access_token = token_data.get("access_token")
     if not access_token:
         raise RuntimeError("Failed to refresh Google access token.")
+    expires_in = int(token_data.get("expires_in") or 3600)
+    with _TOKEN_CACHE_LOCK:
+        if len(_TOKEN_CACHE) > 256:
+            _TOKEN_CACHE.clear()
+        _TOKEN_CACHE[cache_key] = (access_token, time.monotonic() + max(60, expires_in - 120))
     return access_token
 
 

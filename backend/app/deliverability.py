@@ -57,12 +57,10 @@ SPAM_TRIGGER_PATTERNS = [
 ]
 
 
-@lru_cache(maxsize=4096)
 def _check_domain_deliverability(domain: str) -> tuple[bool, Optional[str]]:
     """Check whether a domain has active MX records or can accept email.
 
-    Uses Redis (6h TTL) + process lru_cache so checking thousands of emails
-    across workers executes in sub-millisecond lookups.
+    Uses Redis / in-memory TTL cache (6h valid, 1h invalid; transient DNS errors are never cached permanently).
     """
     cache_key = f"mm:cache:dns_mx:{domain.lower()}"
     cached = cache_get_json(cache_key)
@@ -71,7 +69,6 @@ def _check_domain_deliverability(domain: str) -> tuple[bool, Optional[str]]:
 
     dummy_email = f"deliverability_probe@{domain}"
     try:
-        # validate_email with check_deliverability=True executes DNS MX & A checks
         validate_email(dummy_email, check_deliverability=True)
         cache_set_json(cache_key, {"ok": True, "err": None}, ttl_seconds=21600)
         return True, None

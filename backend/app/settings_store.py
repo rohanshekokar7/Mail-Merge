@@ -43,25 +43,11 @@ _DETECTED_PUBLIC_BASE_URL: str = ""
 
 
 def record_detected_public_base_url(scheme: str, host: str) -> None:
-    """Cache the live public origin seen on incoming HTTP requests (e.g. https://mail.ecell-iitkgp.co.in)
-    so tracking pixels, click redirects, and RFC 8058 unsubscribe URLs automatically align with the
-    deployed HTTPS domain even when BASE_URL was left at localhost.
+    """No-op: disabled to prevent unauthenticated Host/X-Forwarded-Host cache poisoning.
+
+    Configure BASE_URL explicitly in backend/.env or the `base_url` DB setting instead.
     """
-    global _DETECTED_PUBLIC_BASE_URL
-    clean_host = (host or "").split(",")[0].strip()
-    if not clean_host:
-        return
-    hostname_only = clean_host.split(":", 1)[0].strip().lower()
-    if hostname_only in {"localhost", "127.0.0.1", "0.0.0.0", "testserver", ""}:
-        return
-    clean_scheme = (scheme or "https").split(",")[0].strip().lower()
-    if clean_scheme not in {"http", "https"}:
-        clean_scheme = "https"
-    candidate = f"{clean_scheme}://{clean_host}".rstrip("/")
-    # Prefer HTTPS once seen
-    if _DETECTED_PUBLIC_BASE_URL.startswith("https://") and not candidate.startswith("https://"):
-        return
-    _DETECTED_PUBLIC_BASE_URL = candidate
+    return None
 
 
 def get_setting(db: Session, key: str, default: Any = None) -> Any:

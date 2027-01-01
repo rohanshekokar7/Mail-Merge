@@ -146,14 +146,16 @@ def _is_bounce_parts(
     body: str,
     has_delivery_status: bool = False,
 ) -> bool:
-    """Heuristically detect a non-delivery report (bounce) vs a genuine reply."""
+    """Heuristically detect a non-delivery report (bounce) vs a genuine reply.
+
+    Requires DSN report type, bounce sender, or strong bounce subject so normal replies
+    quoting phrases like 'quota exceeded' or 'account disabled' are never misclassified.
+    """
     if _BOUNCE_FROM_RE.search(raw_from) or _BOUNCE_FROM_RE.search(from_addr or ""):
         return True
     if has_delivery_status:
         return True
     if subject and _BOUNCE_SUBJECT_RE.search(subject):
-        return True
-    if body and _BOUNCE_BODY_RE.search(body):
         return True
     return False
 
@@ -316,10 +318,14 @@ def _extract_gmail_body(payload: dict) -> tuple[str, bool]:
 
 
 def _poll_gmail_api_user(db: Session, user: User) -> int:
-    if not user.google_refresh_token:
+    from ..crypto import decrypt_secret
+    from ..models import Campaign
+
+    raw_tok = decrypt_secret(user.google_refresh_token)
+    if not raw_tok:
         return 0
-    access_token = refresh_access_token(user.google_refresh_token)
-    messages = list_gmail_messages(access_token, query="newer_than:14d -in:drafts", max_results=100)
+    access_token = refresh_access_token(raw_tok)
+    messages = list_gmail_messages(access_token, query="newer_than:14d -in:drafts -in:sent", max_results=100)
     if not messages:
         return 0
 
@@ -328,7 +334,13 @@ def _poll_gmail_api_user(db: Session, user: User) -> int:
         return 0
 
     sends = db.scalars(
-        select(ScheduledSend).where(ScheduledSend.gmail_thread_id.in_(thread_ids))
+        select(ScheduledSend)
+        .join(Enrollment, ScheduledSend.enrollment_id == Enrollment.id)
+        .join(Campaign, Enrollment.campaign_id == Campaign.id)
+        .where(
+            ScheduledSend.gmail_thread_id.in_(thread_ids),
+            Campaign.user_id == user.id,
+        )
     ).all()
     if not sends:
         return 0

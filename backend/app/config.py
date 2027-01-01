@@ -1,13 +1,38 @@
+import hashlib
+import hmac
+import logging
 from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    ENVIRONMENT: str = "production"
+    ALLOW_INSECURE_DEFAULTS: bool = False
+    ALLOW_PASSWORD_SELF_REGISTER: bool = False
+
     DATABASE_URL: str = "sqlite:///./data/app.db"
     BASE_URL: str = "http://localhost:8000"
+    FRONTEND_URL: str = ""
+    ALLOWED_ORIGINS: str = ""
+    TRUSTED_PROXIES: str = ""
+
+    # Google OAuth2
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    ALLOWED_EMAIL_DOMAINS: str = ""
+    ALLOWED_GOOGLE_EMAILS: str = ""
+
+    # Optional initial admin bootstrap (replaces hardcoded admin123 seed)
+    INITIAL_ADMIN_EMAIL: str = ""
+    INITIAL_ADMIN_PASSWORD: str = ""
+
+    # Optional Fernet key for encrypting stored SMTP passwords & OAuth tokens at rest
+    CREDENTIALS_ENCRYPTION_KEY: str = ""
 
     # SMTP (sending)
     SMTP_HOST: str = "smtp.gmail.com"
@@ -15,6 +40,7 @@ class Settings(BaseSettings):
     SMTP_USERNAME: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_USE_TLS: bool = True
+    ALLOWED_SMTP_HOSTS: str = ""
 
     # IMAP (reply polling)
     IMAP_HOST: str = "imap.gmail.com"
@@ -35,7 +61,10 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     DKIM_SELECTOR: str = "google"
     DISABLE_EMBEDDED_SCHEDULER: bool = False
+
     TRACKING_SECRET: str = "change-me"
+    AUTH_SECRET: str = ""
+    UNSUBSCRIBE_SECRET: str = ""
     UNSUBSCRIBE_KEYWORD: str = "unsubscribe"
 
     # Basic auth gate for the UI + /api/*. Both blank disables it.
@@ -75,6 +104,53 @@ class Settings(BaseSettings):
     @property
     def sender_email(self) -> str:
         return self.SENDER_EMAIL or self.SMTP_USERNAME
+
+    @property
+    def auth_secret(self) -> str:
+        if (self.AUTH_SECRET or "").strip():
+            return self.AUTH_SECRET.strip()
+        return hmac.new(
+            self.TRACKING_SECRET.encode("utf-8"), b"mailmerge-auth-key-v1", hashlib.sha256
+        ).hexdigest()
+
+    @property
+    def unsubscribe_secret(self) -> str:
+        if (self.UNSUBSCRIBE_SECRET or "").strip():
+            return self.UNSUBSCRIBE_SECRET.strip()
+        return hmac.new(
+            self.TRACKING_SECRET.encode("utf-8"), b"mailmerge-unsub-key-v1", hashlib.sha256
+        ).hexdigest()
+
+    @property
+    def oauth_state_secret(self) -> str:
+        return hmac.new(
+            self.auth_secret.encode("utf-8"), b"mailmerge-oauth-state-v1", hashlib.sha256
+        ).hexdigest()
+
+
+def validate_security_config(cfg: Settings) -> None:
+    """Reject insecure placeholder secrets in production deployments."""
+    weak = {"", "change-me", "changeme", "secret", "dev", "test"}
+    ts = (cfg.TRACKING_SECRET or "").strip()
+    is_weak = ts.lower() in weak or len(ts) < 32
+    if is_weak:
+        if cfg.ALLOW_INSECURE_DEFAULTS or cfg.ENVIRONMENT.lower() in {"dev", "development", "test"}:
+            logger.warning(
+                "SECURITY WARNING: TRACKING_SECRET is weak or default (%d chars). "
+                "Set a 32+ char random secret in production.",
+                len(ts),
+            )
+        else:
+            raise RuntimeError(
+                "TRACKING_SECRET must be set to a random value of at least 32 characters in production "
+                "(generate with `openssl rand -hex 32`). Set ALLOW_INSECURE_DEFAULTS=true only for local dev."
+            )
+    if cfg.CREDENTIALS_ENCRYPTION_KEY:
+        from cryptography.fernet import Fernet
+        try:
+            Fernet(cfg.CREDENTIALS_ENCRYPTION_KEY.encode("utf-8"))
+        except Exception as exc:
+            raise RuntimeError("CREDENTIALS_ENCRYPTION_KEY is not a valid Fernet key.") from exc
 
 
 settings = Settings()

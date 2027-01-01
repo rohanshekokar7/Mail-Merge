@@ -19,12 +19,17 @@ REPO_DIR_NAME="$(basename "$REPO_ROOT")"
 RUN_ID="$(date -u +%s)-$$"
 TARBALL_LOCAL="/tmp/dripbox-deploy-$RUN_ID.tar.gz"
 REMOTE_TARBALL_NAME="dripbox-deploy-$RUN_ID.tar.gz"
+trap 'rm -f "$TARBALL_LOCAL"' EXIT
 
 echo "==> Packaging $REPO_ROOT"
 tar \
   --exclude="$REPO_DIR_NAME/backend/.venv" \
-  --exclude="$REPO_DIR_NAME/backend/data/app.db" \
+  --exclude="$REPO_DIR_NAME/backend/data/app.db*" \
+  --exclude="$REPO_DIR_NAME/backend/data/*.db-wal" \
+  --exclude="$REPO_DIR_NAME/backend/data/*.db-shm" \
+  --exclude="$REPO_DIR_NAME/backend/data/*.db-journal" \
   --exclude="$REPO_DIR_NAME/backend/data/app.log*" \
+  --exclude="$REPO_DIR_NAME/backend/data/*.log*" \
   --exclude="$REPO_DIR_NAME/backend/data/backups" \
   --exclude="$REPO_DIR_NAME/backend/.env" \
   --exclude="$REPO_DIR_NAME/frontend/node_modules" \
@@ -40,14 +45,12 @@ gcloud compute scp --zone="$ZONE" --project="$PROJECT" "$TARBALL_LOCAL" "$INSTAN
 
 echo "==> Running setup script on VM (this rebuilds, restarts the service)"
 gcloud compute ssh "$INSTANCE" --zone="$ZONE" --project="$PROJECT" --command="
-  set -e
+  set -euo pipefail
   SRC_DIR=\$(mktemp -d -t dripbox-src.XXXXXX)
+  trap 'rm -rf ~/$REMOTE_TARBALL_NAME \$SRC_DIR' EXIT
   tar -xzf ~/$REMOTE_TARBALL_NAME -C \$SRC_DIR --strip-components=1
-  sudo SOURCE_DIR=\$SRC_DIR bash \$SRC_DIR/deploy/setup_vm.sh 2>&1 | tail -12
-  rm -rf ~/$REMOTE_TARBALL_NAME \$SRC_DIR
+  sudo SOURCE_DIR=\$SRC_DIR bash \$SRC_DIR/deploy/setup_vm.sh
 "
-
-rm -f "$TARBALL_LOCAL"
 
 echo "==> Done."
 echo "    Service: sudo systemctl status dripbox"
