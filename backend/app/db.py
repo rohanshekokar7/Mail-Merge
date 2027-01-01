@@ -3,11 +3,16 @@ from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from .config import settings
 
 
-_is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+_db_url = settings.DATABASE_URL
+if _db_url.startswith("postgres://"):
+    _db_url = "postgresql://" + _db_url[len("postgres://"):]
+
+_is_sqlite = _db_url.startswith("sqlite")
 
 engine = create_engine(
-    settings.DATABASE_URL,
+    _db_url,
     connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {},
+    pool_pre_ping=not _is_sqlite,
     future=True,
 )
 
